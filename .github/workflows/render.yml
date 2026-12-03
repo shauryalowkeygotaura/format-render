@@ -35,6 +35,7 @@ concurrency:
 
 permissions:
   contents: write   # records rendered briefs in rendered.txt
+  issues: write     # review-queue issue: every render is eyeballed before it goes out
 
 env:
   IN_DRAWN: ${{ inputs.drawn || 'mix' }}
@@ -106,6 +107,7 @@ jobs:
           python -m formatrender render "$BRIEF" --drawn "$IN_DRAWN" --drawn-style "$IN_STYLE" "${extra[@]}"
 
       - uses: actions/upload-artifact@v4
+        id: artifact
         if: always() && env.SKIP != 'true'
         with:
           name: ${{ env.BRIEF }}-${{ github.run_number }}
@@ -117,6 +119,42 @@ jobs:
             !output/**/work/**
           if-no-files-found: warn
           retention-days: 14
+
+      # Review queue: job summary + an issue assigned to the owner (GitHub notifies).
+      # Nothing is published; the video waits in the artifact until it has been watched.
+      - name: Summary + review issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ job.status }}
+          ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "${SKIP:-}" = "true" ]; then
+            echo "Skipped: no unrendered brief that passed the format-engine gate. Generate + commit briefs in format-engine (data/briefs/)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$OUTCOME" != "success" ]; then
+            echo "Render FAILED for \`${BRIEF:-?}\`: $RUN_URL (not recorded in rendered.txt, so the next run retries it)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "Rendered, NOT published: **$BRIEF**"
+            echo
+            echo "- Download: $ARTIFACT_URL (16:9 video, thumbnail, shorts, plan JSON; kept 14 days)"
+            echo "- Run: $RUN_URL"
+            echo
+            echo "**Eyeball before it goes out:** watch the full video and every short, check the thumbnail and captions."
+            echo "Publish stays manual. Re-render with Actions -> render -> brief=$BRIEF if something is off."
+            echo
+            echo "Close this issue once published or rejected."
+          } > review.md
+          cat review.md >> "$GITHUB_STEP_SUMMARY"
+          gh label create render-review --color FBCA04 --description "Rendered, waiting for a human" --force >/dev/null || true
+          gh issue create --title "Review render: $BRIEF (#${{ github.run_number }})" --body-file review.md \
+            --label render-review --assignee "$GITHUB_REPOSITORY_OWNER" \
+            || gh issue create --title "Review render: $BRIEF (#${{ github.run_number }})" --body-file review.md
 
       - name: Record rendered brief
         if: success() && env.SKIP != 'true'
