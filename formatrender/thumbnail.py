@@ -23,8 +23,8 @@ import re
 import sys
 from pathlib import Path
 
-from PIL import (Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont,
-                  ImageOps)
+from PIL import (Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter,
+                 ImageFont, ImageOps, ImageStat)
 
 from . import config
 
@@ -133,8 +133,12 @@ def _base_canvas(size, colors: list[str]) -> Image.Image:
 
 
 def _place(canvas: Image.Image, still: Path | None, layout: str,
-           subject_count: int) -> Image.Image:
-    """Lay imagery onto the canvas according to the measured layout."""
+           subject_count: int, others: list[Path] | None = None) -> Image.Image:
+    """Lay imagery onto the canvas according to the measured layout.
+
+    `others` fill the remaining panels, so a multi-subject layout shows several
+    pictures. Without them it repeated one: four copies of the same sea cave.
+    """
     w, h = canvas.size
     if not still or not Path(still).exists():
         return canvas
@@ -153,9 +157,17 @@ def _place(canvas: Image.Image, still: Path | None, layout: str,
     if layout in ("three_subject", "multi_subject"):
         n = max(2, min(subject_count or 3, 4))
         pad = 8
+        pool = [src]
+        for p in others or []:
+            if len(pool) == n:
+                break
+            try:
+                pool.append(Image.open(p).convert("RGB"))
+            except OSError:
+                continue
         panel_w = (w - pad * (n - 1)) // n
         for i in range(n):
-            panel = cover(src, panel_w, h)
+            panel = cover(pool[i % len(pool)], panel_w, h)
             # Flanking panels sit back so the centre reads as the odd one out,
             # which is the composition the measured "middle_unique" rule wants.
             if n == 3 and i != 1:
@@ -314,12 +326,12 @@ def _correct(path: Path, targets: dict, analyze) -> dict:
 
 
 def build(title: str, still: Path | None, spec: dict, out: Path,
-          overlay_text: str = "") -> dict:
+          overlay_text: str = "", others: list[Path] | None = None) -> dict:
     """Composite a thumbnail to the format's measured spec and verify it."""
     targets = _targets(spec)
     colors = _hexes(spec)
     canvas = _base_canvas(config.THUMB_SIZE, colors)
-    canvas = _place(canvas, still, targets["layout"], targets["subject_count"])
+    canvas = _place(canvas, still, targets["layout"], targets["subject_count"], others)
 
     punch = choose_overlay(title, overlay_text)
     canvas = _header_band(canvas, punch) if targets["header"] else _big_text(canvas, punch)
@@ -420,7 +432,7 @@ def build_best(title: str, stills: list[Path], spec: dict, out: Path,
             # would be scored against the first one's enhanced pixels.
             cand = scratch / f"{i:02d}_{s.stem}.jpg"
             try:
-                res = build(title, s, spec, cand, overlay_text)
+                res = build(title, s, spec, cand, overlay_text, stills[i + 1:] + stills[:i])
             except (OSError, ValueError) as e:
                 tried.append({"still": s.name, "matches": f"skipped ({e})"})
                 continue
@@ -444,6 +456,78 @@ def build_best(title: str, stills: list[Path], spec: dict, out: Path,
         return final
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _distinct(paths: list[Path]) -> list[Path]:
+    """Drop repeats of the same picture: one photo is fetched once per shot that uses it."""
+    kept: list[tuple[Path, Image.Image]] = []
+    for p in paths:
+        try:
+            small = Image.open(p).convert("L").resize((16, 16))
+        except OSError:
+            continue
+        if all(ImageStat.Stat(ImageChops.difference(small, k)).mean[0] > 4 for _, k in kept):
+            kept.append((p, small))
+    return [p for p, _ in kept]
+
+
+def _busy(im: Image.Image) -> float:
+    """How much detail a region holds; words belong on the calm side."""
+    return ImageStat.Stat(im.convert("L").filter(ImageFilter.FIND_EDGES)).mean[0]
+
+
+def build_subject(title: str, photos: list[Path], spec: dict, out: Path,
+                  overlay_text: str = "") -> dict | None:
+    """One real photo of the actual subject, full frame, words stacked on its calm side.
+
+    For briefs that name photos. The spec scorer measures colour and layout and
+    cannot know what a picture shows, so a sea cave beat the real submarine 4/4
+    to 3/4. Named photos are on topic by construction, so the choice here is only
+    which one is most striking. The result is still measured against the format
+    and a layout miss is still reported. None when no photo is readable.
+    """
+    w, h = config.THUMB_SIZE
+    best = None
+    for p in _distinct(photos):
+        im = _fit_band(p, w, h)
+        half = w // 2
+        left, right = _busy(im.crop((0, 0, half, h))), _busy(im.crop((half, 0, w, h)))
+        sat = ImageStat.Stat(im.convert("HSV")).mean[1] / 255
+        con = ImageStat.Stat(im.convert("L")).stddev[0] / 128
+        calm = abs(left - right) / max(left + right, 1e-6)
+        score = min(sat, 0.6) + min(con, 0.6) + calm
+        if best is None or score > best[0]:
+            best = (score, im, left <= right, p)
+    if best is None:
+        return None
+    _, im, on_left, chosen = best
+    im = ImageEnhance.Contrast(ImageEnhance.Color(im).enhance(1.3)).enhance(1.15)
+    reach = int(w * 0.6)
+    ramp = Image.new("L", (w, 1))
+    ramp.putdata([int(215 * max(0.0, 1 - x / reach)) for x in range(w)])
+    if not on_left:
+        ramp = ImageOps.mirror(ramp)
+    im.paste((4, 8, 16), mask=ramp.resize((w, h)))
+
+    words = choose_overlay(title, overlay_text).split()
+    draw = ImageDraw.Draw(im)
+    size = int(h * 0.82 / max(len(words), 2))
+    while size > 24 and max(draw.textlength(x, font=_font(size)) for x in words) > w * 0.43:
+        size -= 4
+    font, step = _font(size), int(size * 1.08)
+    y = (h - step * len(words)) // 2 + step // 2
+    x = int(w * 0.04) if on_left else int(w * 0.96)
+    for i, word in enumerate(words):
+        last = i == len(words) - 1 and len(words) > 1
+        draw.text((x, y + i * step), word, font=font, anchor="lm" if on_left else "rm",
+                  fill=(255, 210, 31) if last else (255, 255, 255),
+                  stroke_width=max(4, size // 16), stroke_fill=(0, 0, 0))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    im.save(out, quality=92)
+    res = _reverify(out, spec)
+    res["chosen_still"] = chosen.name
+    res["candidates"] = [{"still": p.name, "matches": "named photo"} for p in photos]
+    return res
 
 
 def _reverify(path: Path, spec: dict) -> dict:

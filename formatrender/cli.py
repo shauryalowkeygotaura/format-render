@@ -119,6 +119,14 @@ def _render_stills(out_dir: Path) -> list[Path]:
     return sorted(img.glob("*.jpg"), key=lambda p: -p.stat().st_size)
 
 
+def _named_photos(b, out_dir: Path) -> list[Path]:
+    """Photos the brief asked for by name, the hook's first. [] when it names none."""
+    if not (b.hook_photos or any(x.photos for x in b.beats)):
+        return []
+    img = out_dir / "work" / "img"
+    return sorted(img.glob("hook_*_p.jpg")) + sorted(img.glob("beat*_p.jpg"))
+
+
 def cmd_thumb(args) -> int:
     b, spec = _load(args)
     out_dir = config.OUTPUT / _slug(b.title)
@@ -126,6 +134,8 @@ def cmd_thumb(args) -> int:
 
     if args.still:
         res = thumbnail.build(b.title, Path(args.still), spec, out, b.thumbnail_text)
+    elif named := thumbnail.build_subject(b.title, _named_photos(b, out_dir), spec, out, b.thumbnail_text):
+        res = named
     else:
         stills = _render_stills(out_dir)
         if args.best_still and len(stills) > 1:
@@ -251,6 +261,9 @@ def cmd_render(args) -> int:
         print("  banded levels thumbnail from " + str(min(len(stills), 8)) + " beats")
         thumb = thumbnail.build_levels(b.title, stills[:8], thumb_out,
                                        overlay_text=b.thumbnail_text)
+    elif named := thumbnail.build_subject(b.title, _named_photos(b, out_dir), spec,
+                                          thumb_out, b.thumbnail_text):
+        thumb = named
     elif len(stills) > 1 and (args.best_still or getattr(args, "broll", False)):
         print(f"\n  trying {len(stills)} stills against the format spec")
         thumb = thumbnail.build_best(b.title, stills, spec, thumb_out, b.thumbnail_text)
