@@ -1,0 +1,223 @@
+{
+ "title": "Titanic Sub: The Warnings, In One Minute",
+ "alt_titles": [],
+ "topic": "deep sea submersible ocean, the 2023 Titan submersible implosion",
+ "format_slug": "engineering-failures",
+ "hook": "At 10:47 in the morning, more than three thousand metres under the North Atlantic, a submarine sends a text to the ship above. Dropped two weights. Five years earlier, someone had put the danger in writing.",
+ "hook_photos": [
+  "OceanGate Titan submersible",
+  "Polar Prince ship",
+  "Titanic wreck bow"
+ ],
+ "substance": [
+  {
+   "claim": "March 2018: a Boeing engineer emailed Rush: high risk of failure at or before 4,000 m.",
+   "source": "Wikipedia: Titan submersible implosion"
+  },
+  {
+   "claim": "McCallum emailed: 'In your race to Titanic you are mirroring that famous catch cry: She is unsinkable'.",
+   "source": "Wikipedia: Titan submersible implosion"
+  },
+  {
+   "claim": "Dive 80 (15 Jul 2022) loud acoustic event; USCG found it was the carbon fibre delaminating.",
+   "source": "Wikipedia: Titan submersible implosion"
+  },
+  {
+   "claim": "Final text 'dropped two wts' at 10:47:27; last ping 10:47:33 at ~3,346 m.",
+   "source": "Wikipedia: Titan submersible implosion"
+  },
+  {
+   "claim": "USCG Aug 2025 report called it 'preventable'.",
+   "source": "Wikipedia: Titan submersible implosion"
+  }
+ ],
+ "beats": [
+  {
+   "narration": "Titan was not built like other deep-diving subs. Its body was a tube of wound carbon fibre, capped at both ends with titanium domes.",
+   "visual": "carbon fiber material close up",
+   "photos": [
+    "OceanGate Titan submersible"
+   ],
+   "cards": [],
+   "clips": [
+    {
+     "file": "../vtuber-render/scenes/out/hull.mp4",
+     "from": 0
+    },
+    {
+     "file": "../vtuber-render/scenes/out/hull.mp4",
+     "from": 2.7
+    },
+    {
+     "file": "../vtuber-render/scenes/out/hull.mp4",
+     "from": 5.4
+    },
+    {
+     "file": "../vtuber-render/scenes/out/hull.mp4",
+     "from": 8.1
+    }
+   ],
+   "beat": 1
+  },
+  {
+   "narration": "No agency ever certified it as safe.",
+   "visual": "legal document signature",
+   "photos": [],
+   "cards": [
+    {
+     "kind": "title",
+     "text": "UNCERTIFIED",
+     "sub": "NO AGENCY EVER CALLED IT SAFE"
+    }
+   ],
+   "clips": [],
+   "beat": 2
+  },
+  {
+   "narration": "In March 2018, a Boeing engineer emailed the CEO directly. We think you are at high risk of a significant failure at or before you reach four thousand meters.",
+   "visual": "engineer working at computer screen",
+   "photos": [
+    "Stockton Rush"
+   ],
+   "cards": [
+    {
+     "kind": "email",
+     "from": "Mark Negley",
+     "to": "Stockton Rush",
+     "date": "March 2018",
+     "subject": "Titan hull analysis",
+     "body": "We think you are at high risk of a significant failure at or before you reach 4,000 meters. We do not think you have any safety margin.",
+     "highlight": "high risk of a significant failure"
+    }
+   ],
+   "clips": [],
+   "beat": 3
+  },
+  {
+   "narration": "Inside the company, the director of marine operations wrote a safety report.",
+   "visual": "writing report papers desk lamp",
+   "photos": [],
+   "cards": [],
+   "clips": [],
+   "beat": 4
+  },
+  {
+   "narration": "The viewport, he warned, was only certified to thirteen hundred metres. The Titanic lies nearly four thousand metres down.",
+   "visual": "deep ocean dark water",
+   "photos": [
+    "Titanic wreck bow"
+   ],
+   "cards": [],
+   "clips": [
+    {
+     "file": "../vtuber-render/scenes/out/depth.mp4",
+     "from": 0.4
+    },
+    {
+     "file": "../vtuber-render/scenes/out/depth.mp4",
+     "from": 3.0
+    },
+    {
+     "file": "../vtuber-render/scenes/out/depth.mp4",
+     "from": 5.3
+    }
+   ],
+   "beat": 5
+  },
+  {
+   "narration": "In July 2022, on dive eighty, passengers heard a loud bang.",
+   "visual": "dark ocean surface waves",
+   "photos": [],
+   "cards": [
+    {
+     "kind": "stat",
+     "value": "DIVE 80",
+     "label": "15 July 2022: the loud bang"
+    }
+   ],
+   "clips": [],
+   "beat": 6
+  },
+  {
+   "narration": "Investigators later concluded it was the carbon fibre delaminating. Its layers coming apart. Titan kept diving.",
+   "visual": "deep ocean dark water",
+   "photos": [],
+   "cards": [],
+   "clips": [
+    {
+     "file": "../vtuber-render/scenes/out/layers.mp4",
+     "from": 0
+    },
+    {
+     "file": "../vtuber-render/scenes/out/layers.mp4",
+     "from": 2.7
+    },
+    {
+     "file": "../vtuber-render/scenes/out/layers.mp4",
+     "from": 5.4
+    }
+   ],
+   "beat": 7
+  },
+  {
+   "narration": "In August 2025, the US Coast Guard published its findings. The word it used was preventable. Titan did not fail without warning.",
+   "visual": "dark ocean surface night",
+   "photos": [
+    "United States Coast Guard cutter",
+    "Titanic wreck bow",
+    "OceanGate Titan submersible"
+   ],
+   "cards": [
+    {
+     "kind": "title",
+     "text": "PREVENTABLE",
+     "sub": "US COAST GUARD, 2025"
+    }
+   ],
+   "clips": [
+    {
+     "file": "../vtuber-render/scenes/out/dive.mp4",
+     "from": 0.6
+    }
+   ],
+   "beat": 8
+  }
+ ],
+ "description": "Titan imploded on 18 June 2023 on its way to the Titanic. Before that dive, there was a Boeing engineer's email, a specialist's 'she is unsinkable' warning, an internal safety report, an industry letter, a cracked hull, and a bang on dive 80. The US Coast Guard later called it preventable.\n\nSource: Wikipedia, 'Titan submersible implosion', and the sources it cites.",
+ "tags": [
+  "Titan submersible",
+  "Titanic",
+  "OceanGate",
+  "engineering failure",
+  "Stockton Rush"
+ ],
+ "hashtags": [
+  "#titanic",
+  "#engineering",
+  "#oceangate"
+ ],
+ "thumbnail_text": "THEY WERE WARNED",
+ "handwritten": true,
+ "word_count": 176,
+ "gate": {
+  "passed": true
+ },
+ "hook_clips": [
+  {
+   "file": "../vtuber-render/scenes/out/dive.mp4",
+   "from": 0
+  },
+  {
+   "file": "../vtuber-render/scenes/out/dive.mp4",
+   "from": 2.5
+  },
+  {
+   "file": "../vtuber-render/scenes/out/sms.mp4",
+   "from": 0
+  },
+  {
+   "file": "../vtuber-render/scenes/out/sms.mp4",
+   "from": 2.5
+  }
+ ]
+}

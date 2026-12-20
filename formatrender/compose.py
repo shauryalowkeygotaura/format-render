@@ -225,6 +225,9 @@ def _pick_hero(renders: list[BeatRender]) -> Path | None:
     return best
 
 
+LOOKS = ("papercut", "sketch", "anatomy")   # --drawn-style all: every drawn look in turn
+
+
 def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
             use_gen: bool = False, tone: str = "",
             verbose: bool = True, use_broll: bool = False,
@@ -252,6 +255,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     photo_lists = ([brief.hook_photos] if brief.hook else []) + \
                   [b.photos for b in brief.beats]
     card_lists = ([[]] if brief.hook else []) + [b.cards for b in brief.beats]
+    clip_lists = ([brief.hook_clips] if brief.hook else []) + [b.clips for b in brief.beats]
 
     parts: list[Path] = []
     renders: list[BeatRender] = []
@@ -298,6 +302,8 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     drawn_look = ds.choose_style(drawn_style, brief.title)
 
     cards_in_beat: dict[int, int] = {}
+    looks_used: list[str] = []
+    words_in_beat: dict[int, set[str]] = {}
     shot_specs: dict[int, list[dict]] = {}
 
     def _draw(i: int, k: int, seconds: float, shot_lines: list[str] | None = None) -> Path | None:
@@ -312,11 +318,21 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
             spec = drawn_specs[i]
         else:
             if i not in shot_specs:
-                shot_specs[i] = ds.plan([f"{c}  (from: {segments[i][1][:160]})" for c in shot_lines],
-                                        video="a 16:9 documentary-style explainer video")
+                # Planned from the words spoken during each shot, not from search keywords: joining
+                # scraped keywords once drew "Titanium certified" over a sub that never was.
+                said = ds.clauses(segments[i][1]) or [segments[i][1]]
+                lines = [said[j * len(said) // len(shot_lines)] for j in range(len(shot_lines))]
+                shot_specs[i] = ds.plan(lines, video="a 16:9 documentary-style explainer video")
             spec = shot_specs[i][k]
+            shown = words_in_beat.setdefault(i, {drawn_specs[i]["word"].lower()})
+            if spec["word"].lower() in shown:   # same clause as an earlier card: quote another one
+                spec = next((s for c in ds.clauses(segments[i][1])
+                             if (s := ds.fallback_spec(c))["word"].lower() not in shown), spec)
+            shown.add(spec["word"].lower())
+        look = LOOKS[len(looks_used) % len(LOOKS)] if drawn_style == "all" else drawn_look
+        looks_used.append(look)
         try:
-            out = ds.render(drawn_look, spec, seconds, work / "drawn", size=size, seed=7 + i * 31 + k)
+            out = ds.render(look, spec, seconds, work / "drawn", size=size, seed=7 + i * 31 + k)
             cards_in_beat[i] = n + 1
             return out
         except (RuntimeError, ValueError) as e:
@@ -368,10 +384,13 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
         # Designed cards first, then named real photos, then stock. Never more
         # cards+photos than the beat has shots for.
         card_specs = card_specs[:n_shots]
-        photos = photos[:max(0, n_shots - len(card_specs))]
+        own = [p for c in (clip_lists[i] if i < len(clip_lists) else [])
+               if (p := visuals.own_clip(c, work / "own", dur / n_shots, size))]
+        own = own[:max(0, n_shots - len(card_specs))]
+        photos = photos[:max(0, n_shots - len(card_specs) - len(own))]
         card_pngs = (cards.render_cards(card_specs, work / "cards", slug)
                      if card_specs else [])
-        designed = len(card_specs) + len(photos)
+        designed = len(card_specs) + len(own) + len(photos)
         shot_files: list[Path] = []
         seen_digests: set[str] = set()
         first_still: Path | None = None
@@ -415,8 +434,11 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
                                          zoom_in=True)
                 if first_still is None:
                     first_still, first_ok = card_pngs[k], True
-            # Then a named real photo.
-            pk = k - len(card_specs)
+            # Then the beat's own clips, then a named real photo.
+            ck = k - len(card_specs)
+            if clip is None and 0 <= ck < len(own):
+                clip = own[ck]
+            pk = ck - len(own)
             if clip is None and 0 <= pk < len(photos):
                 still, ok = visuals.fetch_exact(
                     photos[pk], work / "img" / f"{slug}_{k:02d}_p.jpg")

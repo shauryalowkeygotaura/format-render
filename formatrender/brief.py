@@ -34,6 +34,8 @@ class Beat:
     # Designed full-frame cards (email, quote, title, stat), rendered as this
     # beat's FIRST shots. See cards.py. Dicts, read by kind.
     cards: list[dict] = field(default_factory=list)
+    # Ready-made clips ({"file", "from"}) shown after the cards: a skill's scene, a Blender shot, a recording.
+    clips: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -53,6 +55,7 @@ class Brief:
     substance: list[dict] = field(default_factory=list)
     end_screen_followup: str = ""
     hook_photos: list[str] = field(default_factory=list)
+    hook_clips: list[dict] = field(default_factory=list)
     gate_passed: bool = True
     gate_failures: list[str] = field(default_factory=list)
     source: Path | None = None
@@ -137,6 +140,7 @@ def load_brief(ref: str, *, force: bool = False) -> Brief:
             seconds=float(b.get("seconds") or 0) or 0.0,
             photos=_photo_list(b.get("photos")),
             cards=[c for c in (b.get("cards") or []) if isinstance(c, dict)][:8],
+            clips=[c for c in (b.get("clips") or []) if isinstance(c, dict) and c.get("file")][:8],
         ))
     if not beats:
         raise BriefError(f"{path.name} has beats but none carry narration")
@@ -154,6 +158,7 @@ def load_brief(ref: str, *, force: bool = False) -> Brief:
         substance=list(raw.get("substance") or []),
         end_screen_followup=raw.get("end_screen_followup") or "",
         hook_photos=_photo_list(raw.get("hook_photos")),
+        hook_clips=[c for c in (raw.get("hook_clips") or []) if isinstance(c, dict) and c.get("file")][:8],
         gate_passed=passed,
         gate_failures=failures,
         source=path,

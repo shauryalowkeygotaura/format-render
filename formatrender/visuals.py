@@ -206,9 +206,12 @@ def fetch_exact(query: str, dest: Path) -> tuple[Path, bool]:
     specific real image, and a looser match would quietly put the wrong
     subject on screen. (dest, False) means "not found, fall back".
     """
-    url = _commons_query(query)
-    if url and not _is_unsafe(url) and _download(url, dest):
-        return dest, True
+    for attempt in range(2):   # Commons drops the odd request; a named photo is worth a second try
+        url = _commons_query(query)
+        if url and not _is_unsafe(url) and _download(url, dest):
+            return dest, True
+        if attempt == 0:
+            time.sleep(2)
     return dest, False
 
 
@@ -227,6 +230,35 @@ def fetch_still(cue: str, dest: Path, size: tuple[int, int],
     return dest, False
 
 
+def own_clip(spec: dict, out_dir: Path, duration: float, size: tuple[int, int]) -> Path | None:
+    """A ready-made clip from the brief ({"file", "from"}), fitted to the video; None (normal visuals) if unusable."""
+    root = Path(__file__).resolve().parents[1]
+    src = Path(str(spec.get("file")))
+    src = src if src.is_absolute() else root / src
+    if not src.is_file():
+        print(f"  clip not found, using normal visuals: {src}")
+        return None
+    w, h = size
+    try:
+        start = max(0.0, float(spec.get("from") or 0))
+    except (TypeError, ValueError):
+        start = 0.0
+    out = out_dir / f"{src.stem}_{start:g}_{duration:.2f}.mp4"
+    if out.exists() and out.stat().st_mtime > src.stat().st_mtime:
+        return out
+    out_dir.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start}", "-i", str(src), "-t", f"{duration:.3f}", "-vf",
+         f"fps={config.FPS},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+         f"tpad=stop_mode=clone:stop_duration={duration:.3f},format=yuv420p",
+         "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", str(out)], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"  clip failed, using normal visuals: {r.stderr[-200:]}")
+        out.unlink(missing_ok=True)
+        return None
+    return out
+
+
 def ken_burns(image: Path, out: Path, duration: float,
               size: tuple[int, int], zoom_in: bool = True) -> Path:
     """Slow push/pull over a still -> silent mp4.
@@ -242,7 +274,9 @@ def ken_burns(image: Path, out: Path, duration: float,
     z_expr = (f"min(zoom+{step},{z})" if zoom_in
               else f"if(lte(zoom,1.0),{z},max(zoom-{step},1.0))")
     vf = (
-        f"scale={w*2}:-1,"
+        # Same shape as the frame first: zoompan stretches anything else (a square portrait came
+        # out 1.8x too wide). The crop keeps the upper part, where faces are.
+        f"scale={w*2}:{h*2}:force_original_aspect_ratio=increase,crop={w*2}:{h*2}:(iw-ow)/2:(ih-oh)*0.22,setsar=1,"
         f"zoompan=z='{z_expr}':d={frames}:s={w}x{h}:fps={fps}:"
         f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)',"
         f"format=yuv420p"

@@ -281,7 +281,7 @@ def _judge_batch(term: str, topic: str, cands: list[tuple[str, str]]) -> frozens
                 "(parties, nightclubs, people posing, dancing), book covers, logos, posters, and charts or maps "
                 "about something else, unless the topic is about them, and anything off-tone. "
                 'Reply JSON {"keep": [indexes]}'},
-            {"role": "user", "content": f"Topic: {topic}\nSearch: {term}\nClips:\n{menu}"}], 900)
+            {"role": "user", "content": f"Topic: {topic}\nSearch: {term}\nClips:\n{menu}"}], 3000)   # it thinks inside this budget: 900 cut the JSON off
         keep = json.loads(raw).get("keep", [])
         if isinstance(keep, list):
             verdict = frozenset(cands[i][0] for i in keep
