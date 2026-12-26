@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import subprocess
 import zlib
@@ -22,7 +23,7 @@ import concurrent.futures as cf
 
 import drawn_scenes as ds  # vendored at repo root, see drawn_scenes/VENDORED.txt
 
-from . import broll, captions, cards, config, imagegen, shots, visuals, voice
+from . import broll, captions, cards, config, imagegen, queries, scenes, shots, visuals, voice
 from .brief import Brief
 
 
@@ -46,12 +47,16 @@ class RenderResult:
     real_image_ratio: float
     # License credit for the music bed, appended to the upload description.
     music_credit: str = ""
+    # Segments the chosen voice did not read (see voice.FALLBACKS): blocks the upload.
+    wrong_voice: list[str] = field(default_factory=list)
 
 
 # Six keeps the network and ffmpeg busy without thrashing a machine that is
 # also encoding. Each worker is one download plus one x264 encode.
 BROLL_WORKERS = 6
 NARRATION_WORKERS = 3
+STILL_WORKERS = 4          # Commons search + one Groq judge call + download per shot: all waiting
+MAX_HOLD_SEC = 6.0         # longest one still may stay up when the next shot found no new picture
 
 
 class ComposeError(RuntimeError):
@@ -65,9 +70,31 @@ def _run(cmd: list[str]) -> None:
         raise ComposeError(f"{cmd[0]} failed: {' | '.join(tail) or proc.returncode}")
 
 
-def _mux(clip: Path, audio: Path, out: Path) -> None:
+def _mux(clip: Path, audio: Path, out: Path, dur: float) -> None:
+    """Exactly `dur` seconds of both. Never -shortest: a short picture track must not cut the voice.
+    Uncompressed audio in .mov: AAC frames would add ~20 ms a beat and slide the captions."""
     _run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(clip), "-i", str(audio),
-          "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)])
+          "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-af", f"apad,atrim=0:{dur:.6f}",
+          "-c:a", "pcm_s16le", "-ar", "48000", str(out)])
+
+
+def stream_seconds(path: Path, kind: str) -> float:
+    """Length of the first video ('v') or audio ('a') stream; 0.0 when it is missing or unreadable."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", f"{kind}:0", "-show_entries",
+                        "stream=duration", "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    try:
+        return float(r.stdout.strip().split("\n")[0].strip(","))
+    except ValueError:
+        return 0.0
+
+
+def check_length(path: Path, planned: float, tolerance: float = 1.0) -> None:
+    """Fail the render if the file is not as long as what was planned. The fine-art video of
+    2026-12-25 planned 414 s, shipped 124 s, and was reported as a success."""
+    got = {k: stream_seconds(path, k) for k in "va"}
+    if any(abs(s - planned) > tolerance for s in got.values()):
+        raise ComposeError(f"{path.name} should be {planned:.1f}s but has {got['v']:.1f}s of video "
+                           f"and {got['a']:.1f}s of audio")
 
 
 # Final-mix loudness. YouTube normalises to about -14 LUFS; the first
@@ -228,12 +255,21 @@ def _pick_hero(renders: list[BeatRender]) -> Path | None:
 LOOKS = ("papercut", "sketch", "anatomy")   # --drawn-style all: every drawn look in turn
 
 
+def _made_of(text: str, drawn: str) -> str:
+    """What a finished segment was made from. A resumed render reuses it only while this is unchanged: on 2026-12-26 a
+    re-render after new scenes and a new cast returned the old video, and an edited script would have too."""
+    library = "".join(f"{f.name}{f.stat().st_size}" for f in sorted(scenes.LIBRARY.glob("*.*"))) if drawn == "scenes" else ""
+    code = Path(scenes.__file__).read_text(encoding="utf-8") if drawn == "scenes" else ""
+    return hashlib.sha1("|".join((text, drawn, library, code)).encode()).hexdigest()
+
+
 def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
             use_gen: bool = False, tone: str = "",
             verbose: bool = True, use_broll: bool = False,
-            drawn: str = "stock", drawn_style: str = "auto") -> RenderResult:
-    """drawn: stock (photos/footage only) | mix (Groq picks, per beat, whether a code-drawn
-    paper/sketch card says it better; also replaces gradient fallbacks) | drawn (a card every beat)."""
+            drawn: str = "scenes", drawn_style: str = "auto") -> RenderResult:
+    """drawn: scenes (every shot is one of our own cinematic 3D scenes, no b-roll and no cards) | stock (photos/footage only) | mix (Groq picks, per beat, whether a code-drawn
+    paper/sketch card says it better; also replaces gradient fallbacks) | drawn (a card every beat) |
+    only (no b-roll at all: every shot is a card for the words being said, no footage, no web photos)."""
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     state_path = work / "beats.json"
@@ -264,9 +300,15 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     # and a plain set lets two workers pick the same clip before either
     # records it.
     used_clip_ids = broll.Claims(state.get('_used_clip_ids', []))
+    # Pictures already used anywhere in this video, by URL and by content (one flat building
+    # appeared in 5 of 21 sampled frames when this was tracked per beat).
+    used_stills = broll.Claims(state.get("_used_stills", []))
     cursor = 0.0
     found_count = 0
+    # Kept in the state file: a resumed render still has the segments an earlier run read wrongly.
+    voice.FALLBACKS[:] = state.get("_wrong_voice", [])
 
+    drawn = drawn if drawn in ("scenes", "stock", "mix", "drawn", "only") else "scenes"
     # Narrate every uncached segment CONCURRENTLY before the visual loop.
     # Narration (LLM markup, TTS per sentence, the STT timing pass) is all
     # network wait and was done one segment at a time, interleaved with the
@@ -275,7 +317,8 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     # falls back to edge-tts), and a failed prefetch is simply redone inline.
     narr_cache: dict[str, object] = {}
     pending = [(slug, text) for slug, text in segments
-               if not (resume and (work / f"{slug}.mp4").exists() and state.get(slug))]
+               if not (resume and (work / f"{slug}.mov").exists()
+                       and state.get(slug, {}).get("made_of") == _made_of(text, drawn))]
     if pending:
         def _narr(item):
             slug_, text_ = item
@@ -288,15 +331,35 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
                 if n_ is not None:
                     narr_cache[slug_] = n_
 
+    # Better searches: one Groq call per beat, all waiting at once while the first beat is built.
+    query_pool = cf.ThreadPoolExecutor(max_workers=NARRATION_WORKERS)
+    shot_queries = {
+        slug_: query_pool.submit(
+            queries.plan,
+            shots.spans(text_, shots.plan(narr_cache[slug_].duration_sec, words=len(text_.split()))),
+            brief.topic, cue_ if cue_.strip() != text_.strip()[:200] else "")
+        for (slug_, text_), cue_ in zip(segments, cues) if slug_ in narr_cache and drawn not in ("only", "scenes")}
+    query_pool.shutdown(wait=False)
+
     # Code-drawn cards (drawn_scenes/, shared with vtuber-render & co): one Groq call over all beats.
-    drawn = drawn if drawn in ("stock", "mix", "drawn") else "stock"
+    use_broll = use_broll and drawn not in ("only", "scenes")
+    scene_shots: dict[str, list[tuple[dict, float]]] = {}
+    if drawn == "scenes":                       # cast the whole video at once, so nothing repeats close by
+        cuts = [(slug_, line, sec) for slug_, text_ in segments if slug_ in narr_cache
+                for line, sec in scenes.cut(text_, narr_cache[slug_].duration_sec, narr_cache[slug_].word_timings)]
+        if cuts:
+            shot_list = scenes.cast([c[1] for c in cuts], brief.topic, scenes.catalogue())
+            for (slug_, _, sec), pick in zip(cuts, shot_list):
+                scene_shots.setdefault(slug_, []).append((pick, sec))
+            for line in scenes.weak(shot_list) if verbose else []:
+                print(f"  no scene really shows: {line[:90]}")
     drawn_specs: list[dict] = []
     drawn_beats: set[int] = set()
-    if drawn != "stock":
+    if drawn not in ("stock", "scenes"):
         drawn_specs = ds.plan([t for _, t in segments], decide=(drawn == "mix"),
                               video="a 16:9 documentary-style explainer video",
                               stock="a real photograph or stock video of the subject")
-        drawn_beats = set(range(len(segments))) if drawn == "drawn" else ds.decide(drawn_specs)
+        drawn_beats = set(range(len(segments))) if drawn in ("drawn", "only") else ds.decide(drawn_specs)
         if verbose:
             print(f"  drawn cards ({drawn}): beats {sorted(drawn_beats)}")
     drawn_look = ds.choose_style(drawn_style, brief.title)
@@ -314,7 +377,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
         # beat on first need (keyword rules if Groq is down). Never one card 17 times, never
         # keyword-salad headlines ("sweating buying") - both seen on 2026-11-24 CI runs.
         n = cards_in_beat.get(i, 0)
-        if n == 0 or not shot_lines or k >= len(shot_lines):
+        if (n == 0 and drawn != "only") or not shot_lines or k >= len(shot_lines):
             spec = drawn_specs[i]
         else:
             if i not in shot_specs:
@@ -339,10 +402,30 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
             print(f"  drawn card failed (beat {i}, shot {k}): {e}")
             return None
 
+    def _finish(i, slug, text, narration, files, lens, dur, still_ref, ok, mark) -> None:
+        """Join the shots, add the voice, and record the beat so a stopped render resumes after it."""
+        muxed = work / f"{slug}.mov"
+        track = shots.concat(files, lens, work / f"{slug}_track.mp4", config.FPS)
+        _mux(track, narration.audio_path, muxed, dur)
+        parts.append(muxed)
+        # Word timings are local to this segment; shift them or every caption clusters at zero.
+        renders.append(BeatRender(
+            index=i, start=cursor, end=cursor + dur, narration=text, image=still_ref, image_found=ok,
+            word_timings=[(w, s + cursor, e + cursor) for w, s, e in narration.word_timings]))
+        state[slug] = {"made_of": _made_of(text, drawn), "start": cursor, "end": cursor + dur, "image": still_ref,
+                       "image_found": ok, "word_timings": narration.word_timings}
+        # So a RESUMED render does not re-use clips that cached segments already show.
+        state["_used_clip_ids"] = sorted(used_clip_ids)
+        state["_used_stills"] = sorted(used_stills)
+        state["_wrong_voice"] = list(voice.FALLBACKS)
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        if verbose:
+            print(f"  [{i+1}/{len(segments)}] {slug}: {dur:5.1f}s  {len(files)} shots ({dur/max(len(files),1):.1f}s each)  {mark}")
+
     for i, ((slug, text), cue) in enumerate(zip(segments, cues)):
-        muxed = work / f"{slug}.mp4"
+        muxed = work / f"{slug}.mov"
         cached = state.get(slug)
-        if resume and muxed.exists() and cached:
+        if resume and muxed.exists() and cached and cached.get("made_of") == _made_of(text, drawn):
             dur = float(cached["end"]) - float(cached["start"])
             parts.append(muxed)
             found_count += 1 if cached.get("image_found") else 0
@@ -357,14 +440,39 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
             continue
 
         narration = narr_cache.get(slug) or voice.narrate(text, work / "audio", slug)
-        dur = max(narration.duration_sec, 1.0)
+        # A whole number of frames, never shorter than the voice, so beats add up without drift.
+        total_frames = math.ceil(max(narration.duration_sec, 1.0) * config.FPS - 1e-6)
+        dur = total_frames / config.FPS
+
+        if drawn == "scenes":
+            if slug not in scene_shots:         # its narration failed the first time round
+                cuts = scenes.cut(text, narration.duration_sec, narration.word_timings)
+                scene_shots[slug] = list(zip(scenes.cast([x for x, _ in cuts], brief.topic, scenes.catalogue()), [n for _, n in cuts]))
+            picks = scene_shots[slug]
+            edges = [round(total_frames * sum(x for _, x in picks[:k]) / sum(x for _, x in picks)) for k in range(len(picks) + 1)]
+            lens = [b - a for a, b in zip(edges, edges[1:])]
+            own = [visuals.own_clip(c, work / "own", n / config.FPS, size)
+                   for c, n in zip(clip_lists[i] if i < len(clip_lists) else [], lens)]
+            jobs = [(k, p["file"], n, p["take"]) for k, ((p, _), n) in enumerate(zip(picks, lens)) if k >= len(own) or own[k] is None]
+            with cf.ThreadPoolExecutor(max_workers=3) as pool:
+                made = dict(pool.map(lambda j: (j[0], scenes.fit(j[1], work / "shots" / f"{slug}_{j[0]:02d}.mp4", j[2],
+                                                                  config.FPS, size, j[3])), jobs))
+            files = [made.get(k) or own[k] for k in range(len(picks))]
+            still_ref = str(work / "img" / f"{slug}.jpg")
+            Path(still_ref).parent.mkdir(parents=True, exist_ok=True)
+            _run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{lens[0] / config.FPS * .5:.2f}", "-i", str(files[0]),
+                  "-frames:v", "1", "-q:v", "2", still_ref])
+            _finish(i, slug, text, narration, files, lens, dur, still_ref, True, " ".join(p["scene"] for p, _ in picks))
+            cursor += dur
+            continue
 
         # One beat used to be ONE still held for the whole beat, which on a real
         # render meant a single photograph on screen for 29 seconds against a
         # 3-to-5 second target. Cut it into shots instead, each with its own cue
         # taken from the narration it covers, so the picture tracks what is
         # being said and a bad match costs seconds rather than half a minute.
-        n_shots = shots.plan(dur, words=len(text.split()))
+        n_shots = shots.plan(dur, words=len(text.split()),
+                             seconds=shots.CARD_SECONDS if drawn == "only" else shots.SHOT_SECONDS)
         # A purpose-written `visual` cue beats keywords scraped from narration.
         # The 2026-10-22 Machchhu render searched stock with narration words
         # ("Two different causes" -> a sunny festival crowd, "more than five
@@ -378,6 +486,10 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
         # better on narration names (Machchhu, Morbi) than on generic cues.
         authored = bool(cue and cue.strip() and cue.strip() != text.strip()[:120])
         cue_list = shots.shot_cues(text, cue, n_shots)
+        said = shots.spans(text, n_shots)
+        planned = shot_queries[slug].result() if slug in shot_queries else None
+        if not planned or len(planned) != n_shots:
+            planned = [{"video": "", "photo": ""}] * n_shots
         broll_cues = [cue] * n_shots if authored else cue_list
         photos = photo_lists[i] if i < len(photo_lists) else []
         card_specs = card_lists[i] if i < len(card_lists) else []
@@ -392,15 +504,17 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
                      if card_specs else [])
         designed = len(card_specs) + len(own) + len(photos)
         shot_files: list[Path] = []
-        seen_digests: set[str] = set()
+        lens: list[int] = []                    # frames each entry of shot_files is on screen
+        held: tuple[Path, Path, bool] | None = None   # (still, clip, zoom_in) while the last shot is a photo
         first_still: Path | None = None
         first_ok = False
 
         seg = dur / n_shots
+        frames = shots.frame_counts(total_frames, n_shots)
         (work / "shots").mkdir(parents=True, exist_ok=True)
         # Fetch every shot's footage CONCURRENTLY, then assemble in order.
         # Only the fetch is parallel: the assembly below carries order-dependent
-        # state (seen_digests, first_still, append order) that a thread pool
+        # state (first_still, held, append order) that a thread pool
         # would scramble. Measured 4.6s per clip after the download and encode
         # fixes, so 225 shots cost 17 minutes serially; the work is network and
         # ffmpeg, both of which idle a 18-core machine one clip at a time.
@@ -413,20 +527,40 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
                     # Forced faces only for scraped cues: an authored cue already
                     # says whether people belong in frame, and a random stock
                     # model in a disaster story is worse than no face at all.
-                    want_face=(not authored and k % broll.FACE_EVERY_NTH_SHOT == 1),
-                    variant=k)
+                    want_face=(not authored and not planned[k]["video"]
+                               and k % broll.FACE_EVERY_NTH_SHOT == 1),
+                    variant=k, term=planned[k]["video"])
             with cf.ThreadPoolExecutor(max_workers=BROLL_WORKERS) as pool:
                 todo = [(k, q) for k, q in enumerate(broll_cues) if k >= designed]
                 for k, clip in pool.map(lambda a: _grab(*a), todo):
                     prefetched[k] = clip
 
+        # A real photo for every shot footage could not fill, also fetched together.
+        def _still(k: int) -> tuple[Path, bool]:
+            return visuals.fetch_still(
+                planned[k]["photo"] or cue_list[k], work / "img" / f"{slug}_{k:02d}.jpg", size,
+                subject=brief.topic, palette=palette, used=used_stills,
+                # mix/drawn: judge the Commons picks too; off-topic -> drawn card below
+                judge=(None if drawn == "stock" else
+                       (lambda urls: broll.relevant_stills(urls, said[k] or text, brief.topic))))
+        stills: dict[int, tuple[Path, bool]] = {}
+        if not use_gen and drawn != "only":
+            need = [k for k in range(designed, n_shots) if prefetched.get(k) is None
+                    and not (i in drawn_beats and k == designed)]
+            with cf.ThreadPoolExecutor(max_workers=STILL_WORKERS) as pool:
+                stills = dict(zip(need, pool.map(_still, need)))
+
         for k, shot_cue in enumerate(cue_list):
+            zoom_in = (i + k) % 2 == 0
+            photo: Path | None = None
             shot_out = work / "shots" / f"{slug}_{k:02d}.mp4"
 
             clip = prefetched.get(k)
             # A beat Groq marked "drawn" gets its card in the first slot no designed card/photo owns.
-            if i in drawn_beats and k == designed:
-                clip = _draw(i, k, seg) or clip
+            if drawn == "only" and k >= designed:
+                clip = _draw(i, k, seg + 0.1, shot_lines=cue_list)
+            elif i in drawn_beats and k == designed:
+                clip = _draw(i, k, seg + 0.1) or clip   # cards round to 0.1 s: a touch long, then cut
 
             # A designed card for this shot wins over everything else.
             if clip is None and k < len(card_pngs) and card_pngs[k] is not None:
@@ -443,13 +577,11 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
                 still, ok = visuals.fetch_exact(
                     photos[pk], work / "img" / f"{slug}_{k:02d}_p.jpg")
                 if ok:
-                    dg = shots.digest(still)
-                    if dg not in seen_digests:
-                        seen_digests.add(dg)
+                    if used_stills.claim(shots.digest(still)):
                         if first_still is None:
                             first_still, first_ok = still, True
-                        clip = visuals.ken_burns(still, shot_out, seg, size,
-                                                 zoom_in=((i + k) % 2 == 0))
+                        clip = visuals.ken_burns(still, shot_out, seg, size, zoom_in=zoom_in)
+                        photo = still
 
             # Generated imagery, when asked for. Built from the BEAT'S `visual`
             # field, which is purpose-written to describe what should be seen,
@@ -465,40 +597,24 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
                                              zoom_in=((i + k) % 2 == 0))
 
             if clip is None:
-                still, shot_ok = visuals.fetch_still(
-                    shot_cue, work / "img" / f"{slug}_{k:02d}.jpg", size,
-                    subject=brief.topic, palette=palette,
-                    # mix/drawn: judge the Commons pick too; off-topic -> drawn card below
-                    accept=(None if drawn == "stock" else
-                            (lambda url, q: broll.still_is_relevant(url, text, brief.topic))))
+                still, shot_ok = stills.get(k) or _still(k)
                 if not shot_ok and drawn != "stock":
                     # No real photo: a drawn card carries the line, a gradient carries nothing.
-                    card = _draw(i, k, seg, shot_lines=cue_list)
-                    if card is not None:
-                        shot_files.append(card)
+                    clip = _draw(i, k, seg + 0.1, shot_lines=cue_list)
+                if clip is None:
+                    if not shot_ok and held and lens[-1] + frames[k] <= MAX_HOLD_SEC * config.FPS:
+                        # Nothing new to show: keep the last photo moving instead of repeating a
+                        # picture. The shot's TIME is never dropped, or the voice would lose it.
+                        lens[-1] += frames[k]
+                        visuals.ken_burns(held[0], held[1], lens[-1] / config.FPS, size, zoom_in=held[2])
                         continue
-                # Repeating a picture INSIDE one beat looks worse than the beat
-                # having fewer shots, and Commons returns the same file for
-                # related queries often enough that this fires in practice.
-                d = shots.digest(still)
-                if d in seen_digests and len(shot_files) > 0:
-                    continue
-                seen_digests.add(d)
-                if first_still is None:
-                    first_still, first_ok = still, shot_ok
-                clip = visuals.ken_burns(still, shot_out, seg, size,
-                                         zoom_in=((i + k) % 2 == 0))
+                    if first_still is None:
+                        first_still, first_ok = still, shot_ok
+                    clip = visuals.ken_burns(still, shot_out, seg, size, zoom_in=zoom_in)
+                    photo = still if shot_ok else None
+            held = (photo, shot_out, zoom_in) if photo else None
             shot_files.append(clip)
-
-        if not shot_files:
-            # Every shot deduped away: fall back to one still for the beat
-            # rather than emitting a beat with no picture at all.
-            fb_still, first_ok = visuals.fetch_still(
-                cue, work / "img" / f"{slug}.jpg", size,
-                subject=brief.topic, palette=palette)
-            first_still = fb_still
-            shot_files = [visuals.ken_burns(fb_still, work / "shots" / f"{slug}_00.mp4",
-                                            dur, size, zoom_in=(i % 2 == 0))]
+            lens.append(frames[k])
 
         # Resolve what this beat actually got BEFORE counting it. first_still
         # stays None when stock video supplied every shot: there is no still to
@@ -512,34 +628,8 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
             still_ref = str(first_still)
         found_count += 1 if first_ok else 0
 
-        if len(shot_files) == 1:
-            clip = shot_files[0]
-        else:
-            # Shots are cut to dur/n_shots each, so the track can drift a frame
-            # or two from the audio. _mux uses -shortest, which trims rather
-            # than desyncs.
-            clip = shots.concat(shot_files, work / f"{slug}_track.mp4",
-                                work / "shots" / f"{slug}_list.txt")
-        _mux(clip, narration.audio_path, muxed)
-        parts.append(muxed)
-
-        # edge-tts timings are local to this segment; shift to the master
-        # timeline or every caption clusters at zero.
-        renders.append(BeatRender(
-            index=i, start=cursor, end=cursor + dur, narration=text,
-            image=still_ref, image_found=first_ok,
-            word_timings=[(w, s + cursor, e + cursor)
-                          for w, s, e in narration.word_timings]))
-        state[slug] = {"start": cursor, "end": cursor + dur, "image": still_ref,
-                       "image_found": first_ok, "word_timings": narration.word_timings}
-        # Persist so a RESUMED render does not re-use clips that cached
-        # segments already show.
-        state["_used_clip_ids"] = sorted(used_clip_ids)
-        state_path.write_text(json.dumps(state), encoding="utf-8")
+        _finish(i, slug, text, narration, shot_files, lens, dur, still_ref, first_ok, "footage" if first_ok else "gradient")
         cursor += dur
-        if verbose:
-            mark = "footage" if first_ok else "gradient"
-            print(f"  [{i+1}/{len(segments)}] {slug}: {dur:5.1f}s  {len(shot_files)} shots ({dur/max(len(shot_files),1):.1f}s each)  {mark}")
 
     if not parts:
         raise ComposeError("nothing rendered")
@@ -567,11 +657,12 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
         pops = {w for p_ in pops for w in p_.split()}
         caption_file = captions.build(
             all_words, 0.0, cursor, work / "master.ass",
-            config.RESOLUTION, margin_frac=0.08, pops=pops)
+            config.RESOLUTION, margin_frac=0.07, pops=None if drawn in ("only", "scenes") else pops, font_frac=0.052)
         if verbose:
             print(f"  captions: {caption_file.name}")
     music = pick_music(brief.title)
     _concat(parts, master, work, caption_file, music=music)
+    check_length(master, cursor)
 
     hero = _pick_hero(renders)
 
@@ -582,6 +673,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
         hero_still=hero,
         real_image_ratio=round(found_count / max(1, len(segments)), 2),
         music_credit=music_credit(music),
+        wrong_voice=list(voice.FALLBACKS),
     )
 
 
@@ -676,6 +768,10 @@ def write_manifest(brief: Brief, result: RenderResult, thumb: dict,
                 f"imagery repeats: {total} beats use only {len(digests)} distinct "
                 f"images, and {' and '.join(worst)} are byte-identical. "
                 f"Reuse reads as a frozen video.")
+
+    if wrong := getattr(result, "wrong_voice", []):
+        blockers.append(f"wrong voice. {len(wrong)} segments were not read by the chosen voice "
+                        f"({voice.PROVIDER}): {', '.join(wrong[:6])}")
 
     for b in blockers:
         # First items, and shouted, because an upload step scanning this list

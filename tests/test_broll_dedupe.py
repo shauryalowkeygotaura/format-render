@@ -304,6 +304,6 @@ def test_judge_failure_keeps_clips(monkeypatch):
 def test_still_title_and_judge(monkeypatch):
     assert broll._still_title("https://u/a/b/Kosmos_954_debris%2C_1978.jpg") == "Kosmos 954 debris, 1978"
     monkeypatch.setattr(broll, "_relevant", lambda term, topic, c: frozenset())
-    assert broll.still_is_relevant("https://u/Book_cover.jpg", "line", "topic") is False
+    assert broll.relevant_stills(["https://u/Book_cover.jpg"], "line", "topic") == frozenset()
     monkeypatch.setattr(broll, "_relevant", lambda *a: None)
-    assert broll.still_is_relevant("https://u/x.jpg", "line", "topic") is True
+    assert broll.relevant_stills(["https://u/x.jpg"], "line", "topic") is None

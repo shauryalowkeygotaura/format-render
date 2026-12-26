@@ -19,7 +19,7 @@ from pathlib import Path
 
 import requests
 
-from . import config
+from . import config, shots
 
 _HEADERS = {"User-Agent": f"format-render/1.0 ({config.WIKIMEDIA_CONTACT})"}
 
@@ -54,29 +54,30 @@ def _content_words(text: str, limit: int = 4) -> list[str]:
     return words[:limit]
 
 
-def _commons_query(query: str) -> str | None:
-    """One Commons file search. Returns a direct image URL or None."""
+def _commons_candidates(query: str) -> list[str]:
+    """One Commons file search -> usable image URLs, best match first ([] on any failure)."""
     try:
         r = requests.get(config.WIKIMEDIA_API, headers=_HEADERS, timeout=20, params={
             "action": "query", "format": "json", "generator": "search",
-            "gsrsearch": query, "gsrnamespace": "6", "gsrlimit": "5",
-            "prop": "imageinfo", "iiprop": "url|mime", "iiurlwidth": "1600",
+            "gsrsearch": query, "gsrnamespace": "6", "gsrlimit": "10",
+            "prop": "imageinfo", "iiprop": "url|mime", "iiurlwidth": "1920",
         })
         if r.status_code != 200:
-            return None
+            return []
         pages = r.json().get("query", {}).get("pages", {})
         # Shape-check inside the guard. Commons returns a dict-of-dicts here,
         # but an error payload or a formatversion change makes it a list, and
-        # an AttributeError escaping a function contracted to return "URL or
-        # None" aborts the whole render instead of falling back to a gradient.
+        # an AttributeError escaping a function contracted to return "URLs or
+        # nothing" aborts the whole render instead of falling back to a gradient.
         if not isinstance(pages, dict):
-            return None
+            return []
         ranked = sorted((p for p in pages.values() if isinstance(p, dict)),
                         key=lambda p: p.get("index", 999))
     except (requests.RequestException, ValueError, AttributeError, TypeError):
-        return None
+        return []
     # `ranked` is already index-ordered and shape-filtered above; re-sorting
     # pages.values() here would put the unguarded .get() back outside the try.
+    urls = []
     for page in ranked:
         info = (page.get("imageinfo") or [{}])[0]
         if not isinstance(info, dict):
@@ -90,8 +91,12 @@ def _commons_query(query: str) -> str | None:
         # hit #1 being a classical nude does not mean hit #2 is unusable.
         if _is_unsafe(url):
             continue
-        return url
-    return None
+        urls.append(url)
+    return urls
+
+
+def _commons_query(query: str) -> str | None:
+    return next(iter(_commons_candidates(query)), None)
 
 
 # Filename tokens that must never end up on a monetised thumbnail. Commons
@@ -118,8 +123,11 @@ def _is_unsafe(url: str) -> bool:
     return bool(_UNSAFE_RE.search(name))
 
 
-def _search(query: str, subject: str | None, accept=None) -> str | None:
-    """Progressively broader queries until Commons yields something usable.
+JUDGE_BATCH = 12   # enough candidates to choose from in one Groq call
+
+
+def _search(query: str, subject: str | None, judge=None):
+    """Yield image URLs from progressively broader queries, best first.
 
     Every query carries the video's topic as context. A bare entity name is
     ambiguous in exactly the way that ruins a faceless video: "Ceres" returns
@@ -149,19 +157,21 @@ def _search(query: str, subject: str | None, accept=None) -> str | None:
     if nouns:
         candidates.append(nouns[0])
 
+    # judge(urls) -> the relevant ones, or None when it cannot judge. One call reads a whole batch
+    # of titles; asking once per picture was about 10 calls of 2-3 s for every shot.
     seen: set[str] = set()
-    for cand in candidates:
-        cand = cand.strip()
-        if not cand or cand.lower() in seen:
+    batch: list[str] = []
+    queries = [c for c in dict.fromkeys(c.strip() for c in candidates) if c]
+    for n, cand in enumerate(queries):
+        for url in _commons_candidates(cand):
+            if url not in seen:
+                seen.add(url)
+                batch.append(url)
+        if judge is not None and len(batch) < JUDGE_BATCH and n < len(queries) - 1:
             continue
-        seen.add(cand.lower())
-        url = _commons_query(cand)
-        # accept(url, query): optional relevance judge (compose passes broll.still_is_relevant in
-        # drawn/mix mode). A rejected pick tries the next, broader query instead of shipping a
-        # book cover or a logo; all rejected -> the caller draws a card.
-        if url and not _is_unsafe(url) and (accept is None or accept(url, query)):
-            return url
-    return None
+        kept = judge(batch) if judge is not None and batch else None
+        yield from batch if kept is None else [u for u in batch if u in kept]
+        batch = []
 
 
 def _download(url: str, dest: Path, retries: int = 3) -> bool:
@@ -217,15 +227,24 @@ def fetch_exact(query: str, dest: Path) -> tuple[Path, bool]:
 
 def fetch_still(cue: str, dest: Path, size: tuple[int, int],
                 subject: str | None = None,
-                palette: tuple[str, str] | None = None, accept=None) -> tuple[Path, bool]:
+                palette: tuple[str, str] | None = None, judge=None,
+                used=None) -> tuple[Path, bool]:
     """Resolve a beat's visual cue to a local image. Always returns a path.
 
     `found` is False when the still is the gradient placeholder, which lets the
     caller report honestly how much of the video is real imagery.
+    `used` (broll.Claims) holds every picture already in this video, by URL and by content:
+    a repeat is skipped for the next candidate instead of being shown twice.
     """
-    url = _search(cue, subject, accept)
-    if url and _download(url, dest):
-        return dest, True
+    tried = 0
+    for url in _search(cue, subject, judge):
+        if used is not None and not used.claim(url):
+            continue
+        tried += 1
+        if _download(url, dest) and (used is None or used.claim(shots.digest(dest))):
+            return dest, True
+        if tried >= 5:
+            break
     gradient_card(dest, size, palette or ("0x0b0f1a", "0x16233a"))
     return dest, False
 
@@ -268,7 +287,7 @@ def ken_burns(image: Path, out: Path, duration: float,
     """
     w, h = size
     fps = config.FPS
-    frames = max(1, int(duration * fps))
+    frames = max(1, round(duration * fps))
     z = config.KEN_BURNS_ZOOM
     step = config.KEN_BURNS_STEP
     z_expr = (f"min(zoom+{step},{z})" if zoom_in
@@ -284,7 +303,7 @@ def ken_burns(image: Path, out: Path, duration: float,
     out.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-loop", "1", "-i", str(image),
-         "-t", f"{duration:.3f}", "-vf", vf, "-r", str(fps),
+         "-frames:v", str(frames), "-vf", vf, "-r", str(fps),
          # Intermediate: re-encoded again downstream, so spend bits not time.
          # Measured on a 2.6s 1080p push: 1.06s vs 2.72s, SSIM 0.970 vs 0.959.
          "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",

@@ -26,7 +26,9 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 import wave
+import zlib
 from pathlib import Path
 
 from . import aura
@@ -58,6 +60,33 @@ def _spoken_text(marked: str) -> str:
     return clean(_TAG_RE.sub(" ", marked))
 
 
+MARKUP_WAIT = 15.0    # seconds one key gets; three keys at most
+
+
+def _marked(text: str, slug: str) -> str:
+    """The text with pauses marked. paralang uses one key and sleeps as long as Groq says when its quota is spent, which
+    hung a render for good (2026-12-26): so each key gets a time limit, the next one is tried, then the text goes unmarked."""
+    from paralang.markup import annotate
+    keys = [k.strip() for k in [*os.environ.get("GROQ_API_KEYS", "").split(","), os.environ.get("GROQ_API_KEY", "")] if k.strip()]
+    keys = list(dict.fromkeys(keys))
+    first = zlib.crc32(slug.encode()) % len(keys) if keys else 0
+    for key in [*keys[first:], *keys[:first]][:3]:
+        got: list[str] = []
+
+        def ask(key: str = key, got: list[str] = got) -> None:
+            try:
+                got.append(annotate(text, key=key))
+            except Exception:  # noqa: BLE001 - a dead key: the next one gets its turn
+                pass
+        t = threading.Thread(target=ask, daemon=True)
+        t.start()
+        t.join(MARKUP_WAIT)
+        if got:
+            return got[0]
+    print(f"  ! no pause marks for {slug}: Groq gave no answer in time; read as written")
+    return text
+
+
 def narrate(text: str, out_dir: Path, slug: str) -> Narration | None:
     try:
         from paralang.emotion import express
@@ -70,8 +99,7 @@ def narrate(text: str, out_dir: Path, slug: str) -> Narration | None:
     marked = text
     if MARKUP:
         try:
-            from paralang.markup import annotate
-            marked = annotate(text)
+            marked = _marked(text, slug)
         except Exception as e:  # noqa: BLE001 - markup is an enhancement, never a blocker
             print(f"  ! paralang markup skipped ({type(e).__name__}); using the text as written")
 

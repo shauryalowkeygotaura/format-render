@@ -41,6 +41,11 @@ KOKORO_CACHE = Path(os.environ.get(
     "VOICEZERO_CACHE", str(Path.home() / ".cache" / "voicezero")))
 
 
+# Segments not read by the voice that was asked for. The manifest turns these into a blocker: two CI
+# videos went out for review in the edge-tts voice because the only trace was a line in the log.
+FALLBACKS: list[str] = []
+
+
 def available() -> dict[str, str]:
     """What this machine can actually do, for the preflight command."""
     out = {"edge": "ready (fallback, no key, gives word timings)",
@@ -109,6 +114,7 @@ def narrate(text: str, out_dir: Path, slug: str, *, provider: str | None = None,
             return result
         if warn:
             print("  ! paralang unavailable, falling back to plain aura")
+        FALLBACKS.append(slug)
         choice = "aura"
     if choice in ("aura", "deepgram"):
         # Aura-2 keeps captions working, unlike kokoro: it recovers word
@@ -127,4 +133,9 @@ def narrate(text: str, out_dir: Path, slug: str, *, provider: str | None = None,
         if warn:
             print("  ! kokoro unavailable, falling back to edge-tts "
                   "(pip install kokoro-onnx)")
+    if choice != "edge":
+        if slug not in FALLBACKS:
+            FALLBACKS.append(slug)
+        if os.environ.get("GITHUB_ACTIONS"):
+            print(f"::warning::{slug} is read by the edge-tts fallback voice, not the chosen one")
     return edge_narrate(text, out_dir, slug)

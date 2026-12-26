@@ -225,23 +225,28 @@ def cmd_render(args) -> int:
 
     result = compose.compose(b, spec, work, resume=not args.fresh,
                              use_broll=args.broll,
-                             drawn=getattr(args, 'drawn', 'stock'),
+                             drawn=getattr(args, 'drawn', 'scenes'),
                              drawn_style=getattr(args, 'drawn_style', 'auto'),
                              use_gen=getattr(args, 'gen', False),
                              tone=getattr(args, 'tone', ''))
 
     print(f"\nVideo -> {result.video_path}")
     print(f"  duration          {result.duration:.1f}s ({result.duration/60:.1f} min)")
-    print(f"  real imagery      {result.real_image_ratio:.0%} "
-          f"(rest are gradient cards)")
-    if result.real_image_ratio < 0.5:
+    if args.drawn == "scenes":
+        print("  imagery           our own drawn scenes only, no footage, photos or cards")
+    elif args.drawn == "only":
+        print("  imagery           drawn cards only, no footage or photos")
+    else:
+        print(f"  real imagery      {result.real_image_ratio:.0%} "
+              f"(rest are gradient cards)")
+    if result.real_image_ratio < 0.5 and args.drawn not in ("scenes", "only"):
         print("  ! Over half the visuals fell back to gradients. The visual cues")
         print("    in this brief are too abstract for Commons. Rewrite them as")
         print("    concrete named subjects and re-render.")
 
     thumb_out = out_dir / "thumbnail.jpg"
     stills = [Path(r.image) for r in result.beats if r.image_found]
-    if getattr(args, "broll", False):
+    if getattr(args, "broll", False) or args.drawn == "scenes":
         # Footage frames first: with --broll they are what the video actually
         # shows, and the Commons stills are leftovers from beats that found none.
         stills = _frames_from_footage(work) + stills
@@ -387,9 +392,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--shorts", type=int, default=4,
                    help="max vertical shorts to cut from the master")
     r.add_argument("--no-shorts", action="store_true", help="master only")
-    r.add_argument("--drawn", choices=("stock", "mix", "drawn"), default="mix",
-                   help="code-drawn paper/sketch cards: mix (default) = Groq picks per beat where a card "
-                        "says it better and it replaces gradient fallbacks; drawn = every beat; stock = off")
+    r.add_argument("--drawn", choices=("scenes", "stock", "mix", "drawn", "only"), default="scenes",
+                   help="scenes (default) = every shot is one of our own cinematic 3D scenes (assets/scenes), no "
+                        "b-roll and no cards. The older looks: mix = Groq picks per beat where a card "
+                        "says it better and it replaces gradient fallbacks; drawn = every beat; stock = off; "
+                        "only = nothing but cards, no footage or web photos")
     r.add_argument("--drawn-style", dest="drawn_style", choices=("auto", "papercut", "sketch", "anatomy", "all"), default="auto",
                    help="look of the drawn cards; all = every look in turn")
     r.add_argument("--broll", action="store_true",

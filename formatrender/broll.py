@@ -300,10 +300,9 @@ def _still_title(url: str) -> str:
     return re.sub(r"[_\s]+", " ", name.rsplit(".", 1)[0]).strip()[:120]
 
 
-def still_is_relevant(url: str, cue: str, topic: str) -> bool:
-    """Judge one Commons pick for a shot. Unjudgeable (Groq down) counts as relevant."""
-    ok = _relevant(cue[:120], topic, [(url, _still_title(url))])
-    return ok is None or url in ok
+def relevant_stills(urls: list[str], cue: str, topic: str) -> frozenset[str] | None:
+    """The Commons pictures that fit a shot, judged in ONE call. None = Groq could not judge."""
+    return _relevant(cue[:200], topic, [(u, _still_title(u)) for u in urls])
 
 
 def _search_pexels(term: str, size: tuple[int, int],
@@ -401,7 +400,7 @@ def _conform(src: Path, out: Path, duration: float, size: tuple[int, int]) -> Pa
           f"crop={w}:{h},fps={config.FPS},format=yuv420p")
     proc = subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1", "-i", str(src),
-         "-t", f"{duration:.3f}", "-vf", vf, "-an",
+         "-frames:v", str(max(1, round(duration * config.FPS))), "-vf", vf, "-an",
          # Shot clips are transient: the concat pass re-encodes them to burn
          # captions, so intermediate encode effort is thrown away. veryfast at
          # crf 20 is visually indistinguishable after that second pass and
@@ -587,7 +586,7 @@ def _probe(path: Path) -> tuple[tuple[float, float] | None, bool | None]:
 
 def fetch_clip(cue: str, dest: Path, duration: float, size: tuple[int, int],
                topic: str = "", used_ids: set[str] | None = None,
-               want_face: bool = False, variant: int = 0) -> Path | None:
+               want_face: bool = False, variant: int = 0, term: str = "") -> Path | None:
     """A conformed stock clip, or None so the caller uses a Ken-Burns still.
 
     `used_ids` holds the clip ids already placed in THIS video. It is read to
@@ -599,7 +598,7 @@ def fetch_clip(cue: str, dest: Path, duration: float, size: tuple[int, int],
     flags = enabled()
     if not any(flags.values()):
         return None
-    term = search_term(cue, topic, want_face)
+    term = term or search_term(cue, topic, want_face)   # `term`: a ready-made search (queries.py)
     raw = dest.with_suffix(".src.mp4")
     rejected: set[str] = set()
     # Best clip that was usable but not ideal. rank 1 beats rank 2, so a bright

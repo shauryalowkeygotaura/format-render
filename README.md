@@ -97,6 +97,17 @@ The starting image moves the score more than any post-processing does: on the
 same format and the same loop, one beat's still landed 3 of 4 measured traits
 while another landed 2.
 
+## Pictures: our own drawn scenes, no b-roll
+
+Every shot is a wordless scene from `assets/scenes/`, drawn in code by
+`../vtuber-render/scenes/looks.html`, each in its own style (pixel art, linocut, paper-cut, watercolour, chalk). Groq scores every scene for every line, then the best sequence for the
+whole video is picked; shots cut on sentence ends, and a scene that returns is framed differently. Lines no scene fits are printed so the next scene to
+build is obvious. A brief's own `clips` still win. Old modes stay available with `--drawn stock|mix|drawn`.
+
+New scene: write it in vtuber-render, then
+`python scripts/build_looks.py --aspect 16x9 --out ../format-render/assets/scenes <name>` and describe it in
+`assets/scenes/index.json`.
+
 ## Shorts (free, no key)
 
 Every render also cuts up to four vertical 9:16 shorts with burned captions.
@@ -129,18 +140,13 @@ found and fixed in football-shorts-autopilot.
 | Upgrade | Enable | Without it |
 |---|---|---|
 | Kokoro local TTS | `pip install kokoro-onnx` + `FR_TTS_PROVIDER=kokoro` | edge-tts (the default) |
-| Pixabay b-roll | `PIXABAY_API_KEY` | Ken-Burns stills |
-| Pexels b-roll | `PEXELS_API_KEY` (comma-separated list rotates) | Ken-Burns stills |
 | Publish | `YT_CLIENT_ID/SECRET/REFRESH_TOKEN` in Doppler | `publish` writes payloads, dry-run |
 
-Two deliberate non-defaults:
+One deliberate non-default:
 
 - **Kokoro is not the default despite better timbre.** It emits no word
   timings, and the shorts captions are built from those. Better captions beat
   better voice.
-- **Stock b-roll is not the default despite motion.** A generic "space" clip
-  under narration about the Chelyabinsk meteor is worse than a real photograph
-  of the Chelyabinsk meteor.
 
 ElevenLabs is deliberately absent. The point of this pipeline is $0, and a
 metered voice inside an unattended render loop is how a cheap channel becomes

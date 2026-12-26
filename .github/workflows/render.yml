@@ -2,8 +2,7 @@
 # Nothing is published: the outputs come back as a downloadable artifact (publish stays manual).
 #
 # Briefs come from the public format-engine repo. Secrets (copied from Doppler):
-#   GROQ_API_KEYS / GROQ_API_KEY / GROQ_API_KEY_2  key pool for the drawn-card mix + paced captions
-#   PEXELS_API_KEY                                 stock video b-roll
+#   GROQ_API_KEYS / GROQ_API_KEY / GROQ_API_KEY_2  key pool: voice, scene casting, paced captions
 # Public repo: Actions minutes are unlimited.
 name: render
 
@@ -19,10 +18,10 @@ on:
         required: false
         default: ""
       drawn:
-        description: "Drawn cards: mix (Groq picks per beat), drawn (every beat), stock (off)"
+        description: "Pictures: scenes (our own 3D scenes, no b-roll), or the old drawn cards"
         type: choice
-        options: [mix, drawn, stock]
-        default: mix
+        options: [scenes, drawn]
+        default: scenes
       drawn_style:
         description: "Look of drawn cards"
         type: choice
@@ -38,7 +37,7 @@ permissions:
   issues: write     # review-queue issue: every render is eyeballed before it goes out
 
 env:
-  IN_DRAWN: ${{ inputs.drawn || 'mix' }}
+  IN_DRAWN: ${{ inputs.drawn || 'scenes' }}
   IN_STYLE: ${{ inputs.drawn_style || 'auto' }}
   FORMAT_ENGINE_HOME: ${{ github.workspace }}/format-engine
 
@@ -82,7 +81,7 @@ jobs:
           IN_BRIEF: ${{ inputs.brief }}
         run: |
           set -euo pipefail
-          [[ "$IN_DRAWN" =~ ^(mix|drawn|stock)$ ]] || { echo "::error::bad drawn"; exit 1; }
+          [[ "$IN_DRAWN" =~ ^(scenes|drawn)$ ]] || { echo "::error::bad drawn"; exit 1; }
           [[ "$IN_STYLE" =~ ^(auto|papercut|sketch|anatomy|all)$ ]] || { echo "::error::bad drawn_style"; exit 1; }
           BRIEF="${IN_BRIEF:-$(python scripts/next_brief.py)}"
           if [ -z "$BRIEF" ]; then
@@ -98,13 +97,10 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GROQ_API_KEYS: ${{ secrets.GROQ_API_KEYS }}
           GROQ_API_KEY_2: ${{ secrets.GROQ_API_KEY_2 }}
-          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
         run: |
           set -euo pipefail
-          extra=()
-          [ -n "$PEXELS_API_KEY" ] && extra+=(--broll)
-          [ -n "$GROQ_API_KEY$GROQ_API_KEYS" ] || echo "::warning::GROQ_API_KEY missing: drawn cards use keyword rules"
-          python -m formatrender render "$BRIEF" --drawn "$IN_DRAWN" --drawn-style "$IN_STYLE" "${extra[@]}"
+          [ -n "$GROQ_API_KEY$GROQ_API_KEYS" ] || echo "::warning::GROQ_API_KEY missing: scenes are cast by keyword"
+          python -m formatrender render "$BRIEF" --drawn "$IN_DRAWN" --drawn-style "$IN_STYLE"
 
       - uses: actions/upload-artifact@v4
         id: artifact

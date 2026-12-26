@@ -31,6 +31,8 @@ from pathlib import Path
 # Middle of the 3 to 5 second window the retention research points at. Shots are
 # derived from narration spans, so this is a target rather than a hard cut.
 SHOT_SECONDS = 2.6
+# A drawn card has a headline to read and its own build-up, so it stays up longer than footage.
+CARD_SECONDS = 3.6
 # Under this a shot reads as a flicker rather than an image.
 MIN_SHOT_SECONDS = 2.2
 # A cue needs a few words behind it to be worth searching separately.
@@ -69,7 +71,7 @@ def _keywords(text: str, limit: int = 4) -> list[str]:
     return (proper + common)[:limit]
 
 
-def plan(duration: float, words: int | None = None) -> int:
+def plan(duration: float, words: int | None = None, seconds: float = SHOT_SECONDS) -> int:
     """How many shots to cut this beat into.
 
     Guards the boundaries because `duration` comes from ffprobe, which can hand
@@ -81,13 +83,25 @@ def plan(duration: float, words: int | None = None) -> int:
         return 1
     if not math.isfinite(d) or d <= MIN_SHOT_SECONDS:
         return 1
-    n = max(1, int(round(d / SHOT_SECONDS)))
+    n = max(1, int(round(d / seconds)))
     if words is not None and words > 0:
         # Never ask for more shots than the narration can supply distinct cues
         # for, or the extra shots fall back to one shared cue, dedupe away, and
         # leave the beat visually shorter than its audio.
         n = min(n, max(1, words // MIN_WORDS_PER_SHOT))
     return n
+
+
+def frame_counts(total: int, n: int) -> list[int]:
+    """`total` frames cut into n shots that add up to exactly `total` (no per-shot rounding loss)."""
+    edges = [round(k * total / n) for k in range(n + 1)]
+    return [b - a for a, b in zip(edges, edges[1:])]
+
+
+def spans(narration: str, n: int) -> list[str]:
+    """The words spoken during each of n equal shots."""
+    words = (narration or "").split()
+    return [" ".join(words[k * len(words) // n:(k + 1) * len(words) // n]) for k in range(n)]
 
 
 def shot_cues(narration: str, fallback: str, n: int) -> list[str]:
@@ -118,38 +132,30 @@ def digest(path: Path) -> str:
         return f"path:{path}"
 
 
-def _listfile_quote(p: Path) -> str:
-    """ffmpeg concat wraps each entry in single quotes, so a literal apostrophe
-    in the path terminates the string early. Escape it the way ffmpeg expects."""
-    return p.resolve().as_posix().replace("'", r"'\''")
+def concat(parts: list[Path], frames: list[int], out: Path, fps: int) -> Path:
+    """Join a beat's shots into one silent track of exactly sum(frames) frames.
 
-
-def concat(parts: list[Path], out: Path, listfile: Path) -> Path:
-    """Join a beat's shots into one silent track.
-
-    Re-encodes rather than stream-copying: shots come from different sources
-    (Ken-Burns renders and stock clips), and a concat-demuxer stream copy across
-    mismatched encoder settings yields a file some players refuse.
+    Every shot is cut or held to its own frame count here, whatever length its file really has.
+    Shots come from five sources that each round differently (drawn cards to 0.1 s), and a track
+    that ran short used to take the end of the narration with it: 414 s planned, 124 s shipped.
     """
-    parts = [Path(p) for p in parts if p]
-    if not parts:
-        raise RuntimeError("shot concat called with no shots")
+    if not parts or len(parts) != len(frames):
+        raise RuntimeError(f"shot concat got {len(parts)} shots and {len(frames)} lengths")
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("ffmpeg not found on PATH")
-
-    listfile.parent.mkdir(parents=True, exist_ok=True)
-    listfile.write_text(
-        "".join(f"file '{_listfile_quote(p)}'\n" for p in parts),
-        encoding="utf-8")
+    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+    graph = []
+    for k, (p, n) in enumerate(zip(parts, frames)):
+        cmd += ["-threads", "2", "-i", str(p)]
+        graph.append(f"[{k}:v]fps={fps},tpad=stop_mode=clone:stop_duration={n / fps:.3f},"
+                     f"trim=end_frame={n},setpts=PTS-STARTPTS,setsar=1,format=yuv420p[v{k}]")
+    graph.append("".join(f"[v{k}]" for k in range(len(parts))) + f"concat=n={len(parts)}:v=1:a=0[v]")
     proc = subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
-         "-i", str(listfile), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
-         "-pix_fmt", "yuv420p",
-         "-an", str(out)],
+        cmd + ["-filter_complex", ";".join(graph), "-map", "[v]", "-frames:v", str(sum(frames)),
+               "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p", "-an", str(out)],
         capture_output=True, text=True)
     if proc.returncode != 0:
         tail = " | ".join((proc.stderr or "").strip().splitlines()[-2:])
-        raise RuntimeError(
-            f"shot concat failed (exit {proc.returncode})"
-            + (f": {tail}" if tail else " with no stderr"))
+        raise RuntimeError(f"shot concat failed (exit {proc.returncode})"
+                           + (f": {tail}" if tail else " with no stderr"))
     return out

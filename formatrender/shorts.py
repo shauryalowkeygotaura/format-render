@@ -13,11 +13,13 @@ Everything here is ffmpeg. No key, no quota, no cost.
 """
 from __future__ import annotations
 
+import concurrent.futures as cf
 import re
 import subprocess
 from pathlib import Path
 
 from . import captions, config
+from .compose import check_length
 
 # Shorts sweet spot. Under ~20s reads as filler, over ~60s loses the loop.
 TARGET_RANGE = (24.0, 58.0)
@@ -153,14 +155,26 @@ def slice_shorts(master: Path, beats, substance: list[dict], work: Path,
     """Cut up to `max_count` vertical shorts from a rendered master."""
     all_words = [wt for b in beats for wt in b.word_timings]
     segments = select_segments(beats, substance, max_count=max_count)
-    out: list[dict] = []
-    for k, (start, end, score) in enumerate(segments):
+
+    def cut(job) -> dict | None:
+        k, (start, end, score) = job
         caps = build_captions(all_words, start, end, work / f"short{k}.ass")
-        path = cut_vertical(master, start, end, caps, work.parent / f"short{k}.mp4")
-        out.append({"path": str(path), "start": round(start, 2), "end": round(end, 2),
-                    "duration": round(end - start, 2), "payoff_score": round(score, 2),
-                    "captions": str(caps)})
-        if verbose:
-            print(f"  short{k}: {start:6.1f}-{end:6.1f}s "
-                  f"({end - start:4.1f}s, payoff {score:.2f})")
+        path = work.parent / f"short{k}.mp4"
+        try:
+            cut_vertical(master, start, end, caps, path)
+            check_length(path, end - start)
+        except RuntimeError as e:   # an unusable file must not sit beside the good ones
+            path.unlink(missing_ok=True)
+            print(f"  ! short{k} dropped: {e}")
+            return None
+        return {"path": str(path), "start": round(start, 2), "end": round(end, 2),
+                "duration": round(end - start, 2), "payoff_score": round(score, 2), "captions": str(caps)}
+
+    # Two at a time: the blurred background is a single-threaded filter, so one cut leaves cores idle.
+    with cf.ThreadPoolExecutor(max_workers=2) as pool:
+        out = [c for c in pool.map(cut, enumerate(segments)) if c]
+    if verbose:
+        for c in out:
+            print(f"  {Path(c['path']).stem}: {c['start']:6.1f}-{c['end']:6.1f}s "
+                  f"({c['duration']:4.1f}s, payoff {c['payoff_score']:.2f})")
     return out

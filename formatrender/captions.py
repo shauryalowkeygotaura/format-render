@@ -123,7 +123,7 @@ _POP_ANIM = (r"{\fscx55\fscy55\t(0,110,\fscx118\fscy118)"
 
 def build(word_timings, seg_start: float, seg_end: float, out: Path,
           size: tuple[int, int], *, margin_frac: float = 0.14,
-          pops: set[str] | None = None) -> Path:
+          pops: set[str] | None = None, font_frac: float = 0.036) -> Path:
     """Write an ASS caption track for [seg_start, seg_end), timed to the clip.
 
     `word_timings` arrive on the MASTER timeline; output is clip-relative.
@@ -131,7 +131,7 @@ def build(word_timings, seg_start: float, seg_end: float, out: Path,
     the Shorts UI overlay. A 16:9 master has no such overlay and passes less.
     """
     w, h = size
-    font_size = int(h * 0.036)
+    font_size = int(h * font_frac)
     margin_v = int(h * margin_frac)
     header = (
         "[Script Info]\n"
