@@ -31,7 +31,7 @@ import wave
 import zlib
 from pathlib import Path
 
-from . import aura
+from . import aura, tidy
 from .tts import Narration, probe_duration
 
 ENGINE = os.environ.get("FR_PARALANG_ENGINE", "orpheus").strip().lower()   # Shaurya picked E_orpheus_diana_onecall by ear (2026-11-24)
@@ -99,7 +99,7 @@ def narrate(text: str, out_dir: Path, slug: str) -> Narration | None:
     marked = text
     if MARKUP:
         try:
-            marked = _marked(text, slug)
+            marked = tidy.moods_only(_marked(text, slug))
         except Exception as e:  # noqa: BLE001 - markup is an enhancement, never a blocker
             print(f"  ! paralang markup skipped ({type(e).__name__}); using the text as written")
 
@@ -112,6 +112,16 @@ def narrate(text: str, out_dir: Path, slug: str) -> Narration | None:
     except (Exception, SystemExit) as e:  # noqa: BLE001 - fall back, never lose a render
         print(f"  ! paralang {ENGINE} failed ({type(e).__name__}: {str(e)[:120]})")
         return None
+
+    words: list[tuple[str, float, float]] = []
+    if ENGINE == "orpheus":
+        try:
+            from paralang.orpheus import align
+            pcm, words, extra = tidy.tidy(pcm, SR, text, align(pcm), align)
+            if extra:
+                print(f"  ! {slug}: the voice also says {' '.join(extra)!r}, which is not in the script")
+        except Exception as e:  # noqa: BLE001 - keep the take as it is
+            print(f"  ! {slug}: narration not checked against the script ({type(e).__name__}: {str(e)[:100]})")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     wav, mp3 = out_dir / f"{slug}.paced.wav", out_dir / f"{slug}.mp3"
@@ -130,7 +140,7 @@ def narrate(text: str, out_dir: Path, slug: str) -> Narration | None:
     # The markup is kept beside the audio, so a reviewer can see why a line paused.
     (out_dir / f"{slug}.marked.txt").write_text(marked, encoding="utf-8")
     spoken = re.sub(r"\s+", " ", _spoken_text(marked)).strip()
-    return Narration(audio_path=mp3, duration_sec=dur, word_timings=_timings(pcm, mp3, spoken))
+    return Narration(audio_path=mp3, duration_sec=dur, word_timings=words or _timings(pcm, mp3, spoken))
 
 
 def _timings(pcm: bytes, mp3: Path, spoken: str) -> list[tuple[str, float, float]]:

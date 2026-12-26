@@ -149,8 +149,15 @@ def _word_timings(audio: Path, spoken: str) -> list[tuple[str, float, float]]:
     except (KeyError, TypeError, ValueError):
         return []
 
+    return place(words, h_words)
+
+
+def place(words: list[str], h_words: list[tuple[str, float, float]]) -> list[tuple[str, float, float]]:
+    """Every submitted word on the moment it was heard, one entry per word. [] when the two do not match at all."""
+    if not words or not h_words:
+        return []
     a = [_norm(w) for w in words]
-    b = [h[0] for h in h_words]
+    b = [_norm(h[0]) for h in h_words]
     sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
     if sm.ratio() < _MIN_ALIGN_RATIO:
         return []

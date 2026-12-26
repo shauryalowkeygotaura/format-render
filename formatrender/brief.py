@@ -11,6 +11,7 @@ it takes an explicit --force to do it anyway.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,6 +37,8 @@ class Beat:
     cards: list[dict] = field(default_factory=list)
     # Ready-made clips ({"file", "from"}) shown after the cards: a skill's scene, a Blender shot, a recording.
     clips: list[dict] = field(default_factory=list)
+    # Written shot by shot: [{"scene", "text"}], the texts together are the narration. See scenes.told.
+    shots: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -56,6 +59,12 @@ class Brief:
     end_screen_followup: str = ""
     hook_photos: list[str] = field(default_factory=list)
     hook_clips: list[dict] = field(default_factory=list)
+    # A story has its own drawn scenes in assets/stories/<story>/.
+    story: str = ""
+    hook_shots: list[dict] = field(default_factory=list)
+    # [[beat, track], ...]: which track of assets/music/themes starts at which beat (-1 = the hook).
+    music: list[tuple[int, str]] = field(default_factory=list)
+    outro: float = 0.0          # seconds the last picture and the music go on after the last word
     gate_passed: bool = True
     gate_failures: list[str] = field(default_factory=list)
     source: Path | None = None
@@ -91,6 +100,19 @@ def _photo_list(v) -> list[str]:
     return [x.strip()[:160] for x in v if isinstance(x, str) and x.strip()][:16]
 
 
+def _shot_list(v, narration: str, where: str) -> list[dict]:
+    """The authored shots, or [] when there are none. Shots that do not add up to the narration are an error."""
+    if not v:
+        return []
+    ok = isinstance(v, list) and all(isinstance(s, dict) and re.fullmatch(r"[a-z][a-z0-9_]*", str(s.get("scene", "")))
+                                     and str(s.get("text", "")).strip() for s in v)
+    if not ok:
+        raise BriefError(f"{where}: every shot needs a scene name and its text")
+    if " ".join(s["text"] for s in v).split() != narration.split():
+        raise BriefError(f"{where}: the shots' texts together must be exactly the narration")
+    return [{"scene": s["scene"], "text": s["text"].strip()} for s in v]
+
+
 def load_brief(ref: str, *, force: bool = False) -> Brief:
     path = _resolve(ref)
     try:
@@ -123,6 +145,9 @@ def load_brief(ref: str, *, force: bool = False) -> Brief:
             f"Fix the brief in format-engine and regenerate, or pass --force if\n"
             f"you have decided a hookless video is acceptable.")
 
+    story = str(raw.get("story") or "")
+    if story and not re.fullmatch(r"[a-z0-9_]+", story):
+        raise BriefError(f"bad story name {story!r}")
     beats_raw = raw.get("beats") or []
     if not beats_raw:
         raise BriefError(f"{path.name} has no beats to render")
@@ -141,6 +166,7 @@ def load_brief(ref: str, *, force: bool = False) -> Brief:
             photos=_photo_list(b.get("photos")),
             cards=[c for c in (b.get("cards") or []) if isinstance(c, dict)][:8],
             clips=[c for c in (b.get("clips") or []) if isinstance(c, dict) and c.get("file")][:8],
+            shots=_shot_list(b.get("shots"), narration, f"beat {i + 1}"),
         ))
     if not beats:
         raise BriefError(f"{path.name} has beats but none carry narration")
@@ -159,6 +185,11 @@ def load_brief(ref: str, *, force: bool = False) -> Brief:
         end_screen_followup=raw.get("end_screen_followup") or "",
         hook_photos=_photo_list(raw.get("hook_photos")),
         hook_clips=[c for c in (raw.get("hook_clips") or []) if isinstance(c, dict) and c.get("file")][:8],
+        story=story,
+        music=[(int(m[0]), m[1]) for m in raw.get("music") or []
+               if isinstance(m, list) and len(m) == 2 and isinstance(m[0], int) and re.fullmatch(r"[a-z_]+", str(m[1]))],
+        hook_shots=_shot_list(raw.get("hook_shots"), hook, "hook"),
+        outro=max(0.0, min(10.0, float(raw.get("outro") or 0))),
         gate_passed=passed,
         gate_failures=failures,
         source=path,

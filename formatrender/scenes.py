@@ -12,8 +12,10 @@ import subprocess
 from pathlib import Path
 
 LIBRARY = Path(__file__).resolve().parents[1] / "assets" / "scenes"
+STORIES = LIBRARY.parent / "stories"   # <story>/<scene>.mp4: scenes drawn for one video, one per shot
 MIN_SHOT, MAX_SHOT = 2.4, 5.2     # seconds a scene stays up
 SPEED = (0.72, 1.3)               # how far a scene may be sped up or slowed so its action ends with the shot
+AGAIN = 7                         # a scene may only come back for a line it fits this well
 REST = 2                          # shots that must pass before the same scene may come back at all
 CHUNK = 24                        # lines per Groq call
 
@@ -76,6 +78,36 @@ def cut(text: str, duration: float, timings: list | None = None) -> list[tuple[s
             return shots + [(joined, total)]
         return shots + [(said, total / 2), (tail[0], total / 2)]
     return shots + [tail]
+
+
+def told(shots: list[dict], story: str, duration: float, timings: list | None = None) -> list[tuple[dict, float]]:
+    """[(pick, seconds)] for a passage written shot by shot: every scene changes on the first word of its own line."""
+    count = [len(s["text"].split()) for s in shots]
+    if timings and len(timings) == sum(count):
+        starts = [float(t[1]) for t in timings]
+    else:
+        size = [len(w) + 2 + (5 if w[-1] in ".?!" else 0) for s in shots for w in s["text"].split()]
+        starts = [duration * sum(size[:k]) / sum(size) for k in range(len(size))]
+    at = [0.0] + [max(0.0, starts[sum(count[:k])] - .08) for k in range(1, len(shots))] + [duration]
+    return [({"file": STORIES / story / f"{s['scene']}.mp4", "scene": s["scene"], "fit": 10, "line": s["text"], "take": 0, "told": True},
+             max(.2, b - a)) for s, a, b in zip(shots, at, at[1:])]
+
+
+def lengths(picks: list[tuple[dict, float]], frames: int, outro: int = 0) -> list[int]:
+    """Whole frames per shot, `frames` in all; the last one also holds the `outro`."""
+    whole = sum(x for _, x in picks)
+    edges = [round((frames - outro) * sum(x for _, x in picks[:k]) / whole) for k in range(len(picks))] + [frames]
+    return [b - a for a, b in zip(edges, edges[1:])]
+
+
+def rendered(story: str, take: list[list]) -> bool:
+    """Is exactly this take on disk? Its clips are slices of one camera move, so one changed length breaks two joins."""
+    folder = STORIES / story
+    try:
+        have = json.loads((folder / "take.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return have == take and all((folder / f"{n}.mp4").is_file() for n, _ in take)
 
 
 def _whose(entry: dict, part: list[str]) -> int | None:
@@ -144,7 +176,7 @@ def cast(lines: list[str], topic: str, library: dict, chat=None) -> list[dict]:
                 if n in seq[-rest:] and rest:
                     continue
                 gap = next((k for k, m in enumerate(reversed(seq), 1) if m == n), None)
-                grown.append((total + w - (0 if gap is None else 1.0 + max(0, 6 - gap) * .5 + .7 * seq.count(n)), [*seq, n]))
+                grown.append((total + w - (0 if gap is None else 1.0 + max(0, 6 - gap) * .5 + .7 * seq.count(n) + (4 if w < AGAIN else 0)), [*seq, n]))
         beam = sorted(grown, key=lambda g: -g[0])[:BEAM]
 
     out: list[dict] = []
@@ -165,8 +197,10 @@ def weak(shots: list[dict], under: int = 5) -> list[str]:
 FRAMES = ((1.0, 0, 0), (1.32, -.5, 0), (1.18, .8, .3), (1.45, 0, -.2), (1.25, .5, -.6))
 
 
-def fit(src: Path, out: Path, frames: int, fps: int, size: tuple[int, int], take: int = 0) -> Path:
-    """The scene retimed to last exactly the shot, so what it acts out is finished before the cut."""
+def fit(src: Path, out: Path, frames: int, fps: int, size: tuple[int, int], take: int = 0,
+        told: bool = False) -> Path:
+    """The scene retimed to last exactly the shot, so what it acts out is finished before the cut. A `told` scene was
+    drawn for this line: it plays at its own speed and is only cut to length."""
     r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(src)],
                        capture_output=True, text=True)
     try:
@@ -174,6 +208,8 @@ def fit(src: Path, out: Path, frames: int, fps: int, size: tuple[int, int], take
     except ValueError:
         raise RuntimeError(f"unreadable scene {src}") from None
     slow = max(SPEED[0], min(SPEED[1], frames / fps / have))
+    if told:
+        slow = min(SPEED[1], max(1.0, frames / fps / have))
     # Slowed frames are blended, or a 1.3x stretch stutters.
     rate = f"minterpolate=fps={fps}:mi_mode=blend" if slow > 1.02 else f"fps={fps}"
     w, h = size

@@ -23,6 +23,7 @@ expensive one.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -102,8 +103,32 @@ def _kokoro(text: str, out_dir: Path, slug: str) -> Narration | None:
     return Narration(audio_path=mp3, duration_sec=dur, word_timings=[])
 
 
+TAKE_VERSION = "2"    # raise it when the voice code changes how a line is read, so old takes are not reused
+
+
 def narrate(text: str, out_dir: Path, slug: str, *, provider: str | None = None,
             warn: bool = True) -> Narration:
+    """One segment read aloud. A take is kept while its text and voice settings stay the same, so a second run (new
+    pictures, a crash) neither spends the voice quota again nor changes the timing. A fallback take is never kept."""
+    kept = Path(out_dir) / f"{slug}.take.json"
+    key = "|".join([TAKE_VERSION, text, provider or PROVIDER, *(f"{k}={v}" for k, v in sorted(os.environ.items())
+                                                  if k.startswith(("FR_TTS", "FR_VOICE", "FR_PARALANG_", "PARALANG_")))])
+    try:
+        d = json.loads(kept.read_text(encoding="utf-8"))
+        if d["key"] == key and Path(d["audio"]).stat().st_size == d["size"]:
+            return Narration(audio_path=Path(d["audio"]), duration_sec=d["seconds"], word_timings=[tuple(w) for w in d["words"]])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    n = _narrate(text, out_dir, slug, provider=provider, warn=warn)
+    audio = Path(n.audio_path)
+    if slug not in FALLBACKS and audio.is_file():
+        kept.write_text(json.dumps({"key": key, "audio": str(audio.resolve()), "size": audio.stat().st_size,
+                                    "seconds": n.duration_sec, "words": n.word_timings}), encoding="utf-8")
+    return n
+
+
+def _narrate(text: str, out_dir: Path, slug: str, *, provider: str | None = None,
+             warn: bool = True) -> Narration:
     """Synthesise one segment through the selected provider, edge-tts on failure."""
     choice = (provider or PROVIDER).lower()
     if choice in ("paralang", "paced"):

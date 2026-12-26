@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import broll, compose, config, publish, shorts, thumbnail, voice
+from . import broll, compose, config, publish, scenes, shorts, thumbnail, voice
 from .brief import BriefError, load_brief, load_format_spec
 from .compose import ComposeError
 from .publish import PublishError
@@ -262,7 +262,11 @@ def cmd_render(args) -> int:
     # traffic cone for a blackout video and scored it 4/4: every trait
     # satisfied, subject irrelevant. The banded layout cannot make that
     # mistake because it uses one frame per LEVEL by construction.
-    if "levels" in (b.format_slug or "") and len(stills) > 1:
+    drawn_thumb = scenes.STORIES / b.story / "thumb.jpg" if b.story else None
+    if drawn_thumb and drawn_thumb.is_file():
+        shutil.copy2(drawn_thumb, thumb_out)
+        thumb = {"path": str(thumb_out), "note": "drawn for this story"}
+    elif "levels" in (b.format_slug or "") and len(stills) > 1:
         print("  banded levels thumbnail from " + str(min(len(stills), 8)) + " beats")
         thumb = thumbnail.build_levels(b.title, stills[:8], thumb_out,
                                        overlay_text=b.thumbnail_text)

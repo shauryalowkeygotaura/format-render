@@ -137,6 +137,36 @@ def pick_music(seed: str) -> Path | None:
     return tracks[zlib.crc32(seed.encode("utf-8")) % len(tracks)]
 
 
+def story_music(plan: list[tuple[int, str]], starts: list[float], total: float, work: Path, outro: float = 0.0) -> tuple[Path | None, str]:
+    """One bed that changes with the story, and its credits. `starts`: when each beat begins, the hook's first.
+    Nothing when a track is missing: the usual single track plays instead."""
+    themes = MUSIC_DIR / "themes"
+    cues = [(max(0.0, starts[b + 1]), themes / f"{name}.mp3") for b, name in sorted(plan) if -1 <= b < len(starts) - 1]
+    if not cues or (gone := [f.name for _, f in cues if not f.is_file()]):
+        if cues:
+            print(f"  music: {', '.join(gone)} not in {themes}, using one track instead")
+        return None, ""
+    fade, ends = 1.2, [s for s, _ in cues[1:]] + [total]
+    cmd, graph = ["ffmpeg", "-y", "-loglevel", "error"], []
+    for k, ((start, f), end) in enumerate(zip(cues, ends)):
+        cmd += ["-stream_loop", "-1", "-i", str(f)]
+        length = end - start + (fade if k < len(cues) - 1 else 0)
+        graph.append(f"[{k}:a]atrim=0:{length:.3f},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
+                     f"loudnorm=I=-16:TP=-2,aresample=48000[a{k}]")
+    last = "a0"
+    for k in range(1, len(cues)):
+        graph.append(f"[{last}][a{k}]acrossfade=d={fade}:c1=tri:c2=tri[x{k}]")
+        last = f"x{k}"
+    if outro > 1:                                # the music resolves instead of stopping dead
+        graph.append(f"[{last}]afade=t=out:st={total - min(3.0, outro * .7):.3f}:d={min(3.0, outro * .7):.3f}:curve=qsin[end]")
+        last = "end"
+    out = work / "bed.wav"
+    _run([*cmd, "-filter_complex", ";".join(graph), "-map", f"[{last}]", str(out)])
+    credits = json.loads((MUSIC_DIR / "CREDITS.json").read_text(encoding="utf-8"))
+    names = list(dict.fromkeys(f"themes/{f.name}" for _, f in cues))
+    return out, "\n".join(credits.get(n) or f"MUSIC CREDIT MISSING for {n}" for n in names)
+
+
 def _premix(music: Path | None) -> str:
     """Audio graph up to (not including) loudness, ending in [m]."""
     # Gentle narrator compression first. TTS speech is peaky: without it the
@@ -255,12 +285,19 @@ def _pick_hero(renders: list[BeatRender]) -> Path | None:
 LOOKS = ("papercut", "sketch", "anatomy")   # --drawn-style all: every drawn look in turn
 
 
-def _made_of(text: str, drawn: str) -> str:
+def _made_of(text: str, drawn: str, shots_: list[dict] | None = None, story: str = "",
+             take: Path | None = None) -> str:
     """What a finished segment was made from. A resumed render reuses it only while this is unchanged: on 2026-12-26 a
     re-render after new scenes and a new cast returned the old video, and an edited script would have too."""
-    library = "".join(f"{f.name}{f.stat().st_size}" for f in sorted(scenes.LIBRARY.glob("*.*"))) if drawn == "scenes" else ""
+    files = [scenes.STORIES / story / f"{s['scene']}.mp4" for s in shots_] if shots_ else sorted(scenes.LIBRARY.glob("*.*"))
+    library = "".join(f"{f.name}{f.stat().st_size if f.is_file() else 0}" for f in files) if drawn == "scenes" else ""
+    if shots_:                                  # a redrawn clip can have the same size
+        keys = scenes.STORIES / story / "keys.json"
+        made = json.loads(keys.read_text(encoding="utf-8")) if keys.is_file() else {}
+        library += "".join(str(made.get(s["scene"], "")) for s in shots_)
     code = Path(scenes.__file__).read_text(encoding="utf-8") if drawn == "scenes" else ""
-    return hashlib.sha1("|".join((text, drawn, library, code)).encode()).hexdigest()
+    said = take.read_text(encoding="utf-8") if take and take.is_file() else ""      # a new or trimmed voice take counts too
+    return hashlib.sha1("|".join((text, drawn, library, code, said)).encode()).hexdigest()
 
 
 def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
@@ -285,6 +322,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     # The hook leads the video; it is narration, not metadata.
     segments = ([("hook", brief.hook)] if brief.hook else []) + \
                [(f"beat{b.index}", b.narration) for b in brief.beats]
+    told = dict(zip([s for s, _ in segments], ([brief.hook_shots] if brief.hook else []) + [b.shots for b in brief.beats]))
     cues = ([brief.beats[0].visual] if brief.hook else []) + \
            [b.visual for b in brief.beats]
     # Exact real-photo queries per segment (see Beat.photos), aligned with cues.
@@ -308,6 +346,11 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     # Kept in the state file: a resumed render still has the segments an earlier run read wrongly.
     voice.FALLBACKS[:] = state.get("_wrong_voice", [])
 
+    def _frames(slug: str, narration) -> tuple[int, int]:
+        """(all, outro): a whole number of frames, never shorter than the voice, so beats add up without drift."""
+        outro = round(brief.outro * config.FPS) if slug == segments[-1][0] else 0
+        return math.ceil(max(narration.duration_sec, 1.0) * config.FPS - 1e-6) + outro, outro
+
     drawn = drawn if drawn in ("scenes", "stock", "mix", "drawn", "only") else "scenes"
     # Narrate every uncached segment CONCURRENTLY before the visual loop.
     # Narration (LLM markup, TTS per sentence, the STT timing pass) is all
@@ -317,8 +360,8 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     # falls back to edge-tts), and a failed prefetch is simply redone inline.
     narr_cache: dict[str, object] = {}
     pending = [(slug, text) for slug, text in segments
-               if not (resume and (work / f"{slug}.mov").exists()
-                       and state.get(slug, {}).get("made_of") == _made_of(text, drawn))]
+               if brief.story or not (resume and (work / f"{slug}.mov").exists()     # a story's take needs every length; kept takes cost nothing
+                       and state.get(slug, {}).get("made_of") == _made_of(text, drawn, told[slug], brief.story, work / "audio" / f"{slug}.take.json"))]
     if pending:
         def _narr(item):
             slug_, text_ = item
@@ -345,7 +388,20 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     use_broll = use_broll and drawn not in ("only", "scenes")
     scene_shots: dict[str, list[tuple[dict, float]]] = {}
     if drawn == "scenes":                       # cast the whole video at once, so nothing repeats close by
-        cuts = [(slug_, line, sec) for slug_, text_ in segments if slug_ in narr_cache
+        for slug_, _ in segments:
+            if told[slug_] and slug_ in narr_cache:
+                scene_shots[slug_] = scenes.told(told[slug_], brief.story, narr_cache[slug_].duration_sec, narr_cache[slug_].word_timings)
+        if scene_shots:                         # one take: the clips are cut to these exact frames
+            if lost := [s for s, _ in segments if told[s] and s not in scene_shots]:
+                raise RuntimeError(f"no narration for {', '.join(lost)}; run it again")
+            take = [[p["scene"], n] for slug_, picks_ in scene_shots.items()
+                    for (p, _), n in zip(picks_, scenes.lengths(picks_, *_frames(slug_, narr_cache[slug_])))]
+            if not scenes.rendered(brief.story, take):
+                (work / "take.json").write_text(json.dumps(take), encoding="utf-8")
+                raise RuntimeError(f"the {len(take)} scenes of this story are not rendered for this narration yet. In vtuber-render: "
+                                   f"python scripts/build_story.py {brief.story} --out {scenes.STORIES / brief.story} "
+                                   f"--take {work / 'take.json'}")
+        cuts = [(slug_, line, sec) for slug_, text_ in segments if slug_ in narr_cache and not told[slug_]
                 for line, sec in scenes.cut(text_, narr_cache[slug_].duration_sec, narr_cache[slug_].word_timings)]
         if cuts:
             shot_list = scenes.cast([c[1] for c in cuts], brief.topic, scenes.catalogue())
@@ -412,7 +468,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
         renders.append(BeatRender(
             index=i, start=cursor, end=cursor + dur, narration=text, image=still_ref, image_found=ok,
             word_timings=[(w, s + cursor, e + cursor) for w, s, e in narration.word_timings]))
-        state[slug] = {"made_of": _made_of(text, drawn), "start": cursor, "end": cursor + dur, "image": still_ref,
+        state[slug] = {"made_of": _made_of(text, drawn, told[slug], brief.story, work / "audio" / f"{slug}.take.json"), "start": cursor, "end": cursor + dur, "image": still_ref,
                        "image_found": ok, "word_timings": narration.word_timings}
         # So a RESUMED render does not re-use clips that cached segments already show.
         state["_used_clip_ids"] = sorted(used_clip_ids)
@@ -425,7 +481,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     for i, ((slug, text), cue) in enumerate(zip(segments, cues)):
         muxed = work / f"{slug}.mov"
         cached = state.get(slug)
-        if resume and muxed.exists() and cached and cached.get("made_of") == _made_of(text, drawn):
+        if resume and muxed.exists() and cached and cached.get("made_of") == _made_of(text, drawn, told[slug], brief.story, work / "audio" / f"{slug}.take.json"):
             dur = float(cached["end"]) - float(cached["start"])
             parts.append(muxed)
             found_count += 1 if cached.get("image_found") else 0
@@ -440,23 +496,23 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
             continue
 
         narration = narr_cache.get(slug) or voice.narrate(text, work / "audio", slug)
-        # A whole number of frames, never shorter than the voice, so beats add up without drift.
-        total_frames = math.ceil(max(narration.duration_sec, 1.0) * config.FPS - 1e-6)
+        total_frames, outro = _frames(slug, narration)
         dur = total_frames / config.FPS
 
         if drawn == "scenes":
+            if slug not in scene_shots and told[slug]:
+                scene_shots[slug] = scenes.told(told[slug], brief.story, narration.duration_sec, narration.word_timings)
             if slug not in scene_shots:         # its narration failed the first time round
                 cuts = scenes.cut(text, narration.duration_sec, narration.word_timings)
                 scene_shots[slug] = list(zip(scenes.cast([x for x, _ in cuts], brief.topic, scenes.catalogue()), [n for _, n in cuts]))
             picks = scene_shots[slug]
-            edges = [round(total_frames * sum(x for _, x in picks[:k]) / sum(x for _, x in picks)) for k in range(len(picks) + 1)]
-            lens = [b - a for a, b in zip(edges, edges[1:])]
+            lens = scenes.lengths(picks, total_frames, outro)
             own = [visuals.own_clip(c, work / "own", n / config.FPS, size)
                    for c, n in zip(clip_lists[i] if i < len(clip_lists) else [], lens)]
-            jobs = [(k, p["file"], n, p["take"]) for k, ((p, _), n) in enumerate(zip(picks, lens)) if k >= len(own) or own[k] is None]
+            jobs = [(k, p["file"], n, p["take"], p.get("told", False)) for k, ((p, _), n) in enumerate(zip(picks, lens)) if k >= len(own) or own[k] is None]
             with cf.ThreadPoolExecutor(max_workers=3) as pool:
                 made = dict(pool.map(lambda j: (j[0], scenes.fit(j[1], work / "shots" / f"{slug}_{j[0]:02d}.mp4", j[2],
-                                                                  config.FPS, size, j[3])), jobs))
+                                                                  config.FPS, size, j[3], j[4])), jobs))
             files = [made.get(k) or own[k] for k in range(len(picks))]
             still_ref = str(work / "img" / f"{slug}.jpg")
             Path(still_ref).parent.mkdir(parents=True, exist_ok=True)
@@ -660,7 +716,9 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
             config.RESOLUTION, margin_frac=0.07, pops=None if drawn in ("only", "scenes") else pops, font_frac=0.052)
         if verbose:
             print(f"  captions: {caption_file.name}")
-    music = pick_music(brief.title)
+    bed, bed_credit = story_music(brief.music, [r.start for r in renders] if brief.hook else [0.0, *(r.start for r in renders)],
+                                  renders[-1].end, work, brief.outro) if brief.music else (None, "")
+    music = bed or pick_music(brief.title)
     _concat(parts, master, work, caption_file, music=music)
     check_length(master, cursor)
 
@@ -672,7 +730,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
         beats=renders,
         hero_still=hero,
         real_image_ratio=round(found_count / max(1, len(segments)), 2),
-        music_credit=music_credit(music),
+        music_credit=bed_credit or music_credit(music),
         wrong_voice=list(voice.FALLBACKS),
     )
 

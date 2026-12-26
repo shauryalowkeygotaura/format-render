@@ -7,3 +7,5 @@ __pycache__/
 assets/music/*.mp3
 assets/music/*.wav
 assets/music/*.m4a
+assets/music/themes/
+assets/stories/

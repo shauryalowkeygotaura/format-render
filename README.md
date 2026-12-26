@@ -297,3 +297,22 @@ Fixed at both ends: the uploader now has a real CLI that emits one line of JSON
 (`{"ok": true, "video_id": ...}`), it accepts `--tags` and `--thumbnail` (both
 silently dropped before), and `upload_via_football()` **raises** rather than
 claiming an upload it cannot prove. Returncode 0 is no longer accepted as proof.
+
+## A story with its own scenes (the good way)
+
+The general scenes in `assets/scenes` cannot cover a whole video without coming back where they do not fit. A story
+gets one scene drawn for every shot instead. Example: `mona_lisa` (57 shots, 6 minutes).
+
+1. Write the script shot by shot: `format-engine/scripts/mona_lisa_brief.py`. Each shot is a scene name and the words
+   spoken over it. The brief gets `story`, `hook_shots`, `shots` per beat, and `music` (which track starts at which beat).
+2. Draw the scenes in `vtuber-render/scenes/stories/<story>.js` (kit: `kit.js` beside it), and give each one a line in
+   `LINKS`: what the camera follows or flies through into the next scene. The whole video is one take, no cuts. Look at
+   the scenes with `python scripts/build_story.py <story> --sheet DIR`, at the joins with `--joins DIR --take take.json`.
+3. Render the brief. The first run records the voice, saves the exact frames of every shot in `work/take.json` and prints
+   the command that renders the scenes. Run that, then render the brief again. A clip that was drawn for other lengths is
+   refused: it would show as a jump.
+
+End properly: the last beat answers the hook's question out loud. `"outro": 4.5` keeps the last picture and the music
+going after the last word, and the music fades out.
+
+A scene called `thumb` becomes the thumbnail. Story clips live in `assets/stories/` (not in git, they are big).
