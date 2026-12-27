@@ -411,7 +411,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     narr_cache: dict[str, object] = {}
     pending = [(slug, text) for slug, text in segments
                if brief.story or not (resume and (work / f"{slug}.mov").exists()     # a story's take needs every length; kept takes cost nothing
-                       and state.get(slug, {}).get("made_of") == _made_of(text, drawn, told[slug], brief.story, work / "audio" / f"{slug}.take.json"))]
+                       and state.get(slug, {}).get("made_of") == _made_of(text, drawn, told[slug], brief.drawn_in, work / "audio" / f"{slug}.take.json"))]
     if pending:
         def _narr(item):
             slug_, text_ = item
@@ -440,16 +440,16 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     if drawn == "scenes":                       # cast the whole video at once, so nothing repeats close by
         for slug_, _ in segments:
             if told[slug_] and slug_ in narr_cache:
-                scene_shots[slug_] = scenes.told(told[slug_], brief.story, narr_cache[slug_].duration_sec, narr_cache[slug_].word_timings)
+                scene_shots[slug_] = scenes.told(told[slug_], brief.drawn_in, narr_cache[slug_].duration_sec, narr_cache[slug_].word_timings)
         if scene_shots:                         # one take: the clips are cut to these exact frames
             if lost := [s for s, _ in segments if told[s] and s not in scene_shots]:
                 raise RuntimeError(f"no narration for {', '.join(lost)}; run it again")
             take = [[p["scene"], n] for slug_, picks_ in scene_shots.items()
                     for (p, _), n in zip(picks_, scenes.lengths(picks_, *_frames(slug_, narr_cache[slug_])))]
-            if not scenes.rendered(brief.story, take):
+            if not scenes.rendered(brief.drawn_in, take):
                 (work / "take.json").write_text(json.dumps(take), encoding="utf-8")
                 raise RuntimeError(f"the {len(take)} scenes of this story are not rendered for this narration yet. In vtuber-render: "
-                                   f"python scripts/build_story.py {brief.story} --out {scenes.STORIES / brief.story} "
+                                   f"python scripts/build_story.py {brief.story}{' --look ' * bool(brief.look)}{brief.look} --out {scenes.STORIES / brief.drawn_in} "
                                    f"--take {work / 'take.json'}")
         cuts = [(slug_, line, sec) for slug_, text_ in segments if slug_ in narr_cache and not told[slug_]
                 for line, sec in scenes.cut(text_, narr_cache[slug_].duration_sec, narr_cache[slug_].word_timings)]
@@ -518,7 +518,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
         renders.append(BeatRender(
             index=i, start=cursor, end=cursor + dur, narration=text, image=still_ref, image_found=ok,
             word_timings=[(w, s + cursor, e + cursor) for w, s, e in narration.word_timings]))
-        state[slug] = {"made_of": _made_of(text, drawn, told[slug], brief.story, work / "audio" / f"{slug}.take.json"), "start": cursor, "end": cursor + dur, "image": still_ref,
+        state[slug] = {"made_of": _made_of(text, drawn, told[slug], brief.drawn_in, work / "audio" / f"{slug}.take.json"), "start": cursor, "end": cursor + dur, "image": still_ref,
                        "image_found": ok, "word_timings": narration.word_timings}
         # So a RESUMED render does not re-use clips that cached segments already show.
         state["_used_clip_ids"] = sorted(used_clip_ids)
@@ -531,7 +531,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
     for i, ((slug, text), cue) in enumerate(zip(segments, cues)):
         muxed = work / f"{slug}.mov"
         cached = state.get(slug)
-        if resume and muxed.exists() and cached and cached.get("made_of") == _made_of(text, drawn, told[slug], brief.story, work / "audio" / f"{slug}.take.json"):
+        if resume and muxed.exists() and cached and cached.get("made_of") == _made_of(text, drawn, told[slug], brief.drawn_in, work / "audio" / f"{slug}.take.json"):
             dur = float(cached["end"]) - float(cached["start"])
             parts.append(muxed)
             found_count += 1 if cached.get("image_found") else 0
@@ -551,7 +551,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
 
         if drawn == "scenes":
             if slug not in scene_shots and told[slug]:
-                scene_shots[slug] = scenes.told(told[slug], brief.story, narration.duration_sec, narration.word_timings)
+                scene_shots[slug] = scenes.told(told[slug], brief.drawn_in, narration.duration_sec, narration.word_timings)
             if slug not in scene_shots:         # its narration failed the first time round
                 cuts = scenes.cut(text, narration.duration_sec, narration.word_timings)
                 scene_shots[slug] = list(zip(scenes.cast([x for x, _ in cuts], brief.topic, scenes.catalogue()), [n for _, n in cuts]))

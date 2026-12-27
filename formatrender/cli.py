@@ -262,7 +262,7 @@ def cmd_render(args) -> int:
     # traffic cone for a blackout video and scored it 4/4: every trait
     # satisfied, subject irrelevant. The banded layout cannot make that
     # mistake because it uses one frame per LEVEL by construction.
-    drawn_thumb = scenes.STORIES / b.story / "thumb.jpg" if b.story else None
+    drawn_thumb = scenes.STORIES / b.drawn_in / "thumb.jpg" if b.story else None
     if drawn_thumb and drawn_thumb.is_file():
         shutil.copy2(drawn_thumb, thumb_out)
         thumb = {"path": str(thumb_out), "note": "drawn for this story"}

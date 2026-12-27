@@ -92,3 +92,14 @@ def test_outro_is_read_and_kept_sane(tmp_path):
     f = _brief(tmp_path)
     f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "outro": 99}), encoding="utf-8")
     assert brief.load_brief(str(f)).outro == 10
+
+
+def test_a_look_has_its_own_clips(tmp_path):
+    f = _brief(tmp_path)
+    assert brief.load_brief(str(f)).drawn_in == "tale"
+    raw = json.loads(f.read_text(encoding="utf-8"))
+    f.write_text(json.dumps({**raw, "look": "noir"}), encoding="utf-8")
+    assert brief.load_brief(str(f)).drawn_in == "tale-noir"
+    f.write_text(json.dumps({**raw, "look": "../x"}), encoding="utf-8")
+    with pytest.raises(brief.BriefError):
+        brief.load_brief(str(f))

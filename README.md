@@ -321,4 +321,8 @@ A scene called `thumb` becomes the thumbnail. Story clips live in `assets/storie
 Follow one person, show the danger before the outcome, let every scene end on a new worry. No invented feelings: facts, letters, quotes.
 A story shot can carry `mood` (voice), `pause` (seconds of real silence after it) and `sounds` (`[[name, seconds, dB]]`, negative seconds count from the last word, files in `assets/sounds`). A music cue can be `[beat, track, shot]`, and the track `silence` stops the music dead.
 `python -m formatrender.stakes <brief> [<brief>]` scores each scene 0-10 (who can lose, what changed, what we worry about). It only reports. First Mona Lisa: 2.9. Tense test (`mona_tense`): 5.2.
-The tense style is on trial: do not rewrite the other briefs yet.
+The owner approved the tense style on 2026-12-27.
+
+## One look per video (2026-12-27)
+Never mix drawing styles inside one video. A brief's `"look"` picks one for all its scenes; use a different one for the next video. The looks are `LOOKS` in `vtuber-render/scenes/stories/kit.js`. Clips live in `assets/stories/<story>-<look>/`.
+Draw on GitHub, not on the PC: put the video's `take.json` in `vtuber-render/scenes/stories/takes/<story>.json`, push, then `gh workflow run story-looks.yml -f story=<story> -f look=<look or all>` and download the artifact into that folder.
