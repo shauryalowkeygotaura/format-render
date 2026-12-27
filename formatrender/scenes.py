@@ -27,7 +27,7 @@ SYSTEM = (
     "would mislead or show something cheerful during a disaster scores 0. "
     'Give every scene that scores 3 or more, at least four per line. '
     "One entry per numbered line, never merged; copy the line's first five words into 'says'. "
-    'Reply JSON {"shots": [{"i": 0, "says": "first five words of it", "scores": {"name": 9, "name": 6, "name": 4, "name": 3}}]}')
+    'Reply JSON {"shots": [{"i": 0, "says": "first five words of it", "scores": {"<scene name from the library>": 9, "<another scene name>": 6, "<another>": 4, "<another>": 3}}]}')
 BEAM = 60                         # partial casts kept while searching for the best whole one
 
 
