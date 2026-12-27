@@ -326,3 +326,6 @@ The owner approved the tense style on 2026-12-27.
 ## One look per video (2026-12-27)
 Never mix drawing styles inside one video. A brief's `"look"` picks one for all its scenes; use a different one for the next video. The looks are `LOOKS` in `vtuber-render/scenes/stories/kit.js`. Clips live in `assets/stories/<story>-<look>/`.
 Draw on GitHub, not on the PC: put the video's `take.json` in `vtuber-render/scenes/stories/takes/<story>.json`, push, then `gh workflow run story-looks.yml -f story=<story> -f look=<look or all>` and download the artifact into that folder.
+
+## It runs without us (2026-12-27)
+GitHub does the whole long video on Tuesday and Friday: `scripts/render_ci.sh` voices the brief, draws its story from `vtuber-render/scenes/stories/<story>.js` in the brief's `look`, renders, and `scripts/check_long.py` refuses it when music is missing, the picture is black or frozen, or the sound stops. Music comes from this repo's `music` release: add a new track there and to `assets/music/CREDITS.json`. Only briefs with a `story` are picked. What it cannot do is write and draw a new story: each video needs a brief and a story file first.

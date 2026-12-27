@@ -55,6 +55,17 @@ jobs:
           repository: shauryalowkeygotaura/format-engine
           path: format-engine
 
+      # Draws the story scenes (scenes/stories/<story>.js there).
+      - name: Drawings (vtuber-render)
+        uses: actions/checkout@v4
+        with:
+          repository: shauryalowkeygotaura/vtuber-render
+          path: vtuber-render
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
       - uses: actions/setup-python@v5
         if: env.SKIP != 'true'
         with:
@@ -73,6 +84,22 @@ jobs:
           ffmpeg -hide_banner -filters 2>/dev/null | grep -q " ass " || { echo "::error::ffmpeg lacks libass"; exit 1; }
           pip install -q -r requirements.txt
           python -m playwright install --with-deps chromium
+          sudo apt-get install -y -qq fonts-liberation
+          python vtuber-render/scripts/install_skills.py --only doorlessai/explainer-video
+          cd vtuber-render/vendor/skill-repos/doorlessai_explainer-video
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --ignore-scripts --no-audit --no-fund --no-save playwright-core@1.65.2 three@0.170.0
+
+      # The tracks are too big for git: they are in this repo's "music" release (all CC BY 4.0, assets/music/CREDITS.json).
+      - name: Music
+        if: env.SKIP != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets/music/themes
+          gh release download music -R "$GITHUB_REPOSITORY" -p '*.mp3' -D assets/music/themes
+          for f in Lightless_Dawn Long_Note_Four Ossuary_6_-_Air; do mv "assets/music/themes/$f.mp3" assets/music/; done
+          ls assets/music assets/music/themes
 
       # Whitelisted before it touches a command line; inputs arrive as env vars, never as ${{ }}.
       - name: Pick brief
@@ -100,7 +127,7 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "$GROQ_API_KEY$GROQ_API_KEYS" ] || echo "::warning::GROQ_API_KEY missing: scenes are cast by keyword"
-          python -m formatrender render "$BRIEF" --drawn "$IN_DRAWN" --drawn-style "$IN_STYLE"
+          DRAWN="$IN_DRAWN" STYLE="$IN_STYLE" bash scripts/render_ci.sh "$BRIEF"
 
       - uses: actions/upload-artifact@v4
         id: artifact
@@ -133,6 +160,7 @@ jobs:
           fi
           if [ "$OUTCOME" != "success" ]; then
             echo "Render FAILED for \`${BRIEF:-?}\`: $RUN_URL (not recorded in rendered.txt, so the next run retries it)" >> "$GITHUB_STEP_SUMMARY"
+            gh issue create --title "Long video failed: ${BRIEF:-?}" --body "$RUN_URL" --assignee "$GITHUB_REPOSITORY_OWNER" || true
             exit 0
           fi
           {
@@ -156,6 +184,7 @@ jobs:
         if: success() && env.SKIP != 'true'
         run: |
           set -euo pipefail
+          grep -qxF "$BRIEF" rendered.txt && exit 0      # rendered again by hand
           echo "$BRIEF" >> rendered.txt
           git add rendered.txt
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
