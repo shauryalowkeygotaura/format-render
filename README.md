@@ -316,3 +316,9 @@ End properly: the last beat answers the hook's question out loud. `"outro": 4.5`
 going after the last word, and the music fades out.
 
 A scene called `thumb` becomes the thumbnail. Story clips live in `assets/stories/` (not in git, they are big).
+
+## Stakes (2026-12-27)
+Follow one person, show the danger before the outcome, let every scene end on a new worry. No invented feelings: facts, letters, quotes.
+A story shot can carry `mood` (voice), `pause` (seconds of real silence after it) and `sounds` (`[[name, seconds, dB]]`, negative seconds count from the last word, files in `assets/sounds`). A music cue can be `[beat, track, shot]`, and the track `silence` stops the music dead.
+`python -m formatrender.stakes <brief> [<brief>]` scores each scene 0-10 (who can lose, what changed, what we worry about). It only reports. First Mona Lisa: 2.9. Tense test (`mona_tense`): 5.2.
+The tense style is on trial: do not rewrite the other briefs yet.

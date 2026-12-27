@@ -87,7 +87,8 @@ def _marked(text: str, slug: str) -> str:
     return text
 
 
-def narrate(text: str, out_dir: Path, slug: str) -> Narration | None:
+def narrate(text: str, out_dir: Path, slug: str, acting: list[list] | None = None) -> Narration | None:
+    """`acting`: [[words, mood, pause after]], written by hand for a story; it replaces the pause marks a model guesses."""
     try:
         from paralang.emotion import express
         from paralang.say import SR, aura_pcm, orpheus_pcm
@@ -97,7 +98,9 @@ def narrate(text: str, out_dir: Path, slug: str) -> Narration | None:
         return None
 
     marked = text
-    if MARKUP:
+    if acting:
+        marked = tidy.moods_only(" ".join(f"[{mood}] {said}" if mood else said for said, mood, _ in acting))
+    elif MARKUP:
         try:
             marked = tidy.moods_only(_marked(text, slug))
         except Exception as e:  # noqa: BLE001 - markup is an enhancement, never a blocker
@@ -122,6 +125,10 @@ def narrate(text: str, out_dir: Path, slug: str) -> Narration | None:
                 print(f"  ! {slug}: the voice also says {' '.join(extra)!r}, which is not in the script")
         except Exception as e:  # noqa: BLE001 - keep the take as it is
             print(f"  ! {slug}: narration not checked against the script ({type(e).__name__}: {str(e)[:100]})")
+
+    if acting and words:
+        ends = [sum(len(a[0].split()) for a in acting[:k + 1]) - 1 for k in range(len(acting))]
+        pcm, words = tidy.hold(pcm, SR, words, {e: a[2] for e, a in zip(ends, acting) if a[2]})
 
     out_dir.mkdir(parents=True, exist_ok=True)
     wav, mp3 = out_dir / f"{slug}.paced.wav", out_dir / f"{slug}.mp3"

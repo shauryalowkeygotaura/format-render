@@ -62,8 +62,9 @@ class Brief:
     # A story has its own drawn scenes in assets/stories/<story>/.
     story: str = ""
     hook_shots: list[dict] = field(default_factory=list)
-    # [[beat, track], ...]: which track of assets/music/themes starts at which beat (-1 = the hook).
-    music: list[tuple[int, str]] = field(default_factory=list)
+    # [[beat, track, shot], ...]: which track of assets/music/themes starts at which beat (-1 = the hook), and at which
+    # shot of it (0 when left out). The track "silence" stops the music dead.
+    music: list[tuple[int, str, int]] = field(default_factory=list)
     outro: float = 0.0          # seconds the last picture and the music go on after the last word
     gate_passed: bool = True
     gate_failures: list[str] = field(default_factory=list)
@@ -110,7 +111,25 @@ def _shot_list(v, narration: str, where: str) -> list[dict]:
         raise BriefError(f"{where}: every shot needs a scene name and its text")
     if " ".join(s["text"] for s in v).split() != narration.split():
         raise BriefError(f"{where}: the shots' texts together must be exactly the narration")
-    return [{"scene": s["scene"], "text": s["text"].strip()} for s in v]
+    return [{"scene": s["scene"], "text": s["text"].strip(), **_acting(s, where)} for s in v]
+
+
+def _acting(s: dict, where: str) -> dict:
+    """How a shot is played, all optional: `mood` (one voice cue), `pause` (seconds of silence after its last word),
+    `sounds` ([[name, seconds after the shot starts, dB]], negative seconds count from the last word)."""
+    from .tidy import MOODS  # noqa: PLC0415
+    out: dict = {}
+    if s.get("mood"):
+        if s["mood"] not in MOODS:
+            raise BriefError(f"{where}: mood {s['mood']!r} is not one of {', '.join(sorted(MOODS))}")
+        out["mood"] = s["mood"]
+    if s.get("pause"):
+        out["pause"] = max(0.0, min(4.0, float(s["pause"])))
+    for x in s.get("sounds") or []:
+        if not (isinstance(x, list) and len(x) == 3 and re.fullmatch(r"[a-z][a-z0-9-]*", str(x[0]))):
+            raise BriefError(f"{where}: a sound is [name, seconds, dB], not {x!r}")
+        out.setdefault("sounds", []).append((x[0], float(x[1]), max(-40.0, min(0.0, float(x[2])))))
+    return out
 
 
 def load_brief(ref: str, *, force: bool = False) -> Brief:
@@ -186,8 +205,8 @@ def load_brief(ref: str, *, force: bool = False) -> Brief:
         hook_photos=_photo_list(raw.get("hook_photos")),
         hook_clips=[c for c in (raw.get("hook_clips") or []) if isinstance(c, dict) and c.get("file")][:8],
         story=story,
-        music=[(int(m[0]), m[1]) for m in raw.get("music") or []
-               if isinstance(m, list) and len(m) == 2 and isinstance(m[0], int) and re.fullmatch(r"[a-z_]+", str(m[1]))],
+        music=[(int(m[0]), m[1], int(m[2]) if len(m) == 3 else 0) for m in raw.get("music") or []
+               if isinstance(m, list) and len(m) in (2, 3) and isinstance(m[0], int) and re.fullmatch(r"[a-z_]+", str(m[1]))],
         hook_shots=_shot_list(raw.get("hook_shots"), hook, "hook"),
         outro=max(0.0, min(10.0, float(raw.get("outro") or 0))),
         gate_passed=passed,

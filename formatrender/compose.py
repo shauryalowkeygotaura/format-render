@@ -137,25 +137,35 @@ def pick_music(seed: str) -> Path | None:
     return tracks[zlib.crc32(seed.encode("utf-8")) % len(tracks)]
 
 
-def story_music(plan: list[tuple[int, str]], starts: list[float], total: float, work: Path, outro: float = 0.0) -> tuple[Path | None, str]:
-    """One bed that changes with the story, and its credits. `starts`: when each beat begins, the hook's first.
+def story_music(plan: list[tuple], starts: list[float], total: float, work: Path, outro: float = 0.0,
+                shots_at: dict[int, list[float]] | None = None) -> tuple[Path | None, str]:
+    """One bed that changes with the story, and its credits. `starts`: when each beat begins, the hook's first;
+    `shots_at`: {beat: when each of its shots begins}, for a cue inside a beat. The track "silence" is a dead stop.
     Nothing when a track is missing: the usual single track plays instead."""
-    themes = MUSIC_DIR / "themes"
-    cues = [(max(0.0, starts[b + 1]), themes / f"{name}.mp3") for b, name in sorted(plan) if -1 <= b < len(starts) - 1]
-    if not cues or (gone := [f.name for _, f in cues if not f.is_file()]):
+    themes, cues = MUSIC_DIR / "themes", []
+    for b, name, *k in sorted(plan, key=lambda m: (m[0], m[2] if len(m) > 2 else 0)):
+        if -1 <= b < len(starts) - 1:
+            at = (shots_at or {}).get(b, [])
+            cues.append((max(0.0, at[k[0]] if k and 0 < k[0] < len(at) else starts[b + 1]), themes / f"{name}.mp3"))
+    if not cues or (gone := [f.name for _, f in cues if not f.is_file() and f.stem != "silence"]):
         if cues:
             print(f"  music: {', '.join(gone)} not in {themes}, using one track instead")
         return None, ""
-    fade, ends = 1.2, [s for s, _ in cues[1:]] + [total]
+    ends = [s for s, _ in cues[1:]] + [total]
+    fades = [.12 if b.stem == "silence" else .5 if a.stem == "silence" else 1.2 for (_, a), (_, b) in zip(cues, cues[1:])] + [0]
     cmd, graph = ["ffmpeg", "-y", "-loglevel", "error"], []
     for k, ((start, f), end) in enumerate(zip(cues, ends)):
+        length = end - start + fades[k]
+        if f.stem == "silence":                  # loudnorm cannot measure nothing
+            cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+            graph.append(f"[{k}:a]atrim=0:{length:.3f},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a{k}]")
+            continue
         cmd += ["-stream_loop", "-1", "-i", str(f)]
-        length = end - start + (fade if k < len(cues) - 1 else 0)
         graph.append(f"[{k}:a]atrim=0:{length:.3f},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,"
                      f"loudnorm=I=-16:TP=-2,aresample=48000[a{k}]")
     last = "a0"
     for k in range(1, len(cues)):
-        graph.append(f"[{last}][a{k}]acrossfade=d={fade}:c1=tri:c2=tri[x{k}]")
+        graph.append(f"[{last}][a{k}]acrossfade=d={fades[k - 1]}:c1=tri:c2=tri[x{k}]")
         last = f"x{k}"
     if outro > 1:                                # the music resolves instead of stopping dead
         graph.append(f"[{last}]afade=t=out:st={total - min(3.0, outro * .7):.3f}:d={min(3.0, outro * .7):.3f}:curve=qsin[end]")
@@ -163,12 +173,50 @@ def story_music(plan: list[tuple[int, str]], starts: list[float], total: float, 
     out = work / "bed.wav"
     _run([*cmd, "-filter_complex", ";".join(graph), "-map", f"[{last}]", str(out)])
     credits = json.loads((MUSIC_DIR / "CREDITS.json").read_text(encoding="utf-8"))
-    names = list(dict.fromkeys(f"themes/{f.name}" for _, f in cues))
+    names = list(dict.fromkeys(f"themes/{f.name}" for _, f in cues if f.stem != "silence"))
     return out, "\n".join(credits.get(n) or f"MUSIC CREDIT MISSING for {n}" for n in names)
 
 
-def _premix(music: Path | None) -> str:
-    """Audio graph up to (not including) loudness, ending in [m]."""
+SOUND_DIR = Path(__file__).resolve().parent.parent / "assets" / "sounds"
+
+
+def story_sounds(placed: list[tuple[str, float, float]], total: float, work: Path) -> tuple[Path | None, str]:
+    """Close-up sounds (a lock, footsteps) as one track beside the voice, and their credits. [(name, second, peak dB)]"""
+    cmd, graph, names = ["ffmpeg", "-y", "-loglevel", "error"], [], []
+    for name, at, db in placed:
+        f = next(iter(sorted(SOUND_DIR.glob(f"{name}.*"))), None)
+        if f is None:
+            print(f"  sound {name} not in {SOUND_DIR}, left out")
+            continue
+        probe = subprocess.run(["ffmpeg", "-i", str(f), "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True, errors="replace")
+        peak = re.search(r"max_volume: (-?[\d.]+) dB", probe.stderr)
+        cmd += ["-i", str(f)]
+        graph.append(f"[{len(names)}:a]aresample=48000,aformat=channel_layouts=stereo,volume={db - float(peak[1] if peak else 0):.1f}dB,"
+                     f"adelay={max(0, int(at * 1000))}:all=1[s{len(names)}]")
+        names.append(f.name)
+    if not names:
+        return None, ""
+    out = work / "sounds.wav"
+    _run([*cmd, "-filter_complex", ";".join(graph) + ";" + "".join(f"[s{k}]" for k in range(len(names)))
+          + f"amix=inputs={len(names)}:duration=longest:normalize=0,apad=whole_dur={total:.3f},atrim=0:{total:.3f}[o]", "-map", "[o]", str(out)])
+    try:
+        credits = json.loads((SOUND_DIR / "credits.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        credits = {}
+    said = []
+    for n in dict.fromkeys(names):
+        c = credits.get(n)
+        if not c:
+            said.append(f"SOUND CREDIT MISSING for {n}")
+        elif c.get("license") != "cc0":
+            said.append(f"Sound: \"{c['title']}\" by {c['creator']}, CC {str(c['license']).upper()} ({c['source']})")
+    return out, "\n".join(said)
+
+
+def _premix(music: Path | None, sounds: bool = False) -> str:
+    """Audio graph up to (not including) loudness, ending in [m]. Inputs: 0 voice, then the music, then the sounds."""
+    if sounds:
+        return _premix(music).removesuffix("[m]") + f"[vm];[vm][{2 if music else 1}:a]amix=inputs=2:duration=first:normalize=0[m]"
     # Gentle narrator compression first. TTS speech is peaky: without it the
     # true-peak ceiling stopped loudnorm at -15.4 LUFS instead of -14, and the
     # voice sounded thin next to real channels.
@@ -183,7 +231,7 @@ def _premix(music: Path | None) -> str:
             f"[voice][duck]amix=inputs=2:duration=first:normalize=0[m]")
 
 
-def _loudnorm_pass2(inputs_cmd: list[str], music: Path | None) -> str:
+def _loudnorm_pass2(inputs_cmd: list[str], music: Path | None, sounds: bool = False) -> str:
     """Two-pass loudnorm: measure the real mix, then correct it linearly.
 
     Single-pass loudnorm undershot by ~2 LU on a test cut (-16.1 vs -14), and
@@ -192,7 +240,7 @@ def _loudnorm_pass2(inputs_cmd: list[str], music: Path | None) -> str:
     linear=true. Falls back to single-pass if the measurement cannot be read.
     """
     base = f"loudnorm=I={TARGET_LUFS}:TP={TRUE_PEAK}:LRA=11"
-    probe = inputs_cmd + ["-filter_complex", f"{_premix(music)};[m]{base}:print_format=json[a]",
+    probe = inputs_cmd + ["-filter_complex", f"{_premix(music, sounds)};[m]{base}:print_format=json[a]",
                           "-map", "[a]", "-vn", "-f", "null", "-"]
     probe = [a for a in probe if a not in ("-loglevel", "error")] + ["-hide_banner"]
     proc = subprocess.run(probe, capture_output=True, text=True)
@@ -209,7 +257,7 @@ def _loudnorm_pass2(inputs_cmd: list[str], music: Path | None) -> str:
 
 
 def _concat(parts: list[Path], out: Path, work: Path,
-            caption_file: Path | None = None, music: Path | None = None) -> None:
+            caption_file: Path | None = None, music: Path | None = None, sounds: Path | None = None) -> None:
     listfile = work / "concat.txt"
     # Absolute paths: the concat demuxer resolves relative entries against the
     # list file's own directory, which would double the prefix.
@@ -221,6 +269,8 @@ def _concat(parts: list[Path], out: Path, work: Path,
     if music is not None:
         # Loop the bed for the whole video; -shortest below trims it.
         cmd += ["-stream_loop", "-1", "-i", str(music)]
+    if sounds is not None:
+        cmd += ["-i", str(sounds)]
 
     # Burn captions in THIS pass rather than a second one. The concat already
     # re-encodes to libx264, so folding the subtitles filter in costs one
@@ -230,8 +280,8 @@ def _concat(parts: list[Path], out: Path, work: Path,
     if caption_file is not None and caption_file.exists() and caption_file.stat().st_size > 0:
         vchain = f"subtitles='{captions.escape_filter_path(caption_file)}'"
 
-    loud = _loudnorm_pass2(cmd, music)
-    achain = f"{_premix(music)};[m]{loud}[a]"
+    loud = _loudnorm_pass2(cmd, music, sounds is not None)
+    achain = f"{_premix(music, sounds is not None)};[m]{loud}[a]"
     cmd += ["-filter_complex", f"[0:v]{vchain}[v];{achain}",
             "-map", "[v]", "-map", "[a]",
             # The only encode a viewer sees: intermediates are near-lossless, so
@@ -366,7 +416,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
         def _narr(item):
             slug_, text_ = item
             try:
-                return slug_, voice.narrate(text_, work / "audio", slug_)
+                return slug_, voice.narrate(text_, work / "audio", slug_, shots=told[slug_])
             except Exception:  # noqa: BLE001 - redone inline below
                 return slug_, None
         with cf.ThreadPoolExecutor(max_workers=NARRATION_WORKERS) as pool:
@@ -495,7 +545,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
                 print(f"  [{i+1}/{len(segments)}] {slug}: cached ({dur:.1f}s)")
             continue
 
-        narration = narr_cache.get(slug) or voice.narrate(text, work / "audio", slug)
+        narration = narr_cache.get(slug) or voice.narrate(text, work / "audio", slug, shots=told[slug])
         total_frames, outro = _frames(slug, narration)
         dur = total_frames / config.FPS
 
@@ -716,10 +766,24 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
             config.RESOLUTION, margin_frac=0.07, pops=None if drawn in ("only", "scenes") else pops, font_frac=0.052)
         if verbose:
             print(f"  captions: {caption_file.name}")
+    shots_at, placed = {}, []                    # when every written shot starts, and the sounds that belong to it
+    for r, (slug, _) in zip(renders, segments):
+        rows = told[slug]
+        if not rows or slug not in scene_shots:
+            continue
+        lens = scenes.lengths(scene_shots[slug], round((r.end - r.start) * config.FPS), round(brief.outro * config.FPS) if r is renders[-1] else 0)
+        at = [r.start + sum(lens[:k]) / config.FPS for k in range(len(lens))]
+        shots_at[r.index - (1 if brief.hook else 0)] = at
+        n = 0
+        for row, t0 in zip(rows, at):
+            n += len(row["text"].split())
+            last = r.word_timings[n - 1][2] if len(r.word_timings) >= n else t0
+            placed += [(name, (t0 + t) if t >= 0 else last - t - .01, db) for name, t, db in row.get("sounds", [])]
     bed, bed_credit = story_music(brief.music, [r.start for r in renders] if brief.hook else [0.0, *(r.start for r in renders)],
-                                  renders[-1].end, work, brief.outro) if brief.music else (None, "")
+                                  renders[-1].end, work, brief.outro, shots_at) if brief.music else (None, "")
     music = bed or pick_music(brief.title)
-    _concat(parts, master, work, caption_file, music=music)
+    fx, fx_credit = story_sounds(placed, renders[-1].end, work) if placed else (None, "")
+    _concat(parts, master, work, caption_file, music=music, sounds=fx)
     check_length(master, cursor)
 
     hero = _pick_hero(renders)
@@ -730,7 +794,7 @@ def compose(brief: Brief, spec: dict, work: Path, *, resume: bool = True,
         beats=renders,
         hero_still=hero,
         real_image_ratio=round(found_count / max(1, len(segments)), 2),
-        music_credit=bed_credit or music_credit(music),
+        music_credit="\n".join(x for x in (bed_credit or music_credit(music), fx_credit) if x),
         wrong_voice=list(voice.FALLBACKS),
     )
 

@@ -31,7 +31,7 @@ def offline(monkeypatch):
     monkeypatch.setattr(queries, "plan", lambda *a: None)
     monkeypatch.setattr(compose, "pick_music", lambda seed: None)
     lengths = {"hook": 7.31, "beat0": 5.47}
-    monkeypatch.setattr(voice, "narrate", lambda text, d, slug: Narration(
+    monkeypatch.setattr(voice, "narrate", lambda text, d, slug, **_: Narration(
         _tone(Path(d) / f"{slug}.wav", lengths[slug]), lengths[slug], []))
 
     def download(url, dest):

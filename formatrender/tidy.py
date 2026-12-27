@@ -103,6 +103,33 @@ def cut(pcm: np.ndarray, sr: int, words: list[tuple[str, float, float]]) -> tupl
     return np.concatenate(parts).astype(np.int16), [(w, moved(a), moved(b)) for w, a, b in words]
 
 
+def hold(pcm: bytes, sr: int, words: list[tuple[str, float, float]], holds: dict[int, float]) -> tuple[bytes, list[tuple[str, float, float]]]:
+    """Real silence after a word: {word index: seconds}. It goes into the quietest moment between that word and the next,
+    because word times are a little off and a cut inside a word is heard at once."""
+    x = np.frombuffer(pcm, dtype=np.int16)
+    n, total, puts = int(sr * STEP), len(x) / sr, []
+    for i, secs in sorted(holds.items()):
+        if not 0 <= i < len(words) or secs <= 0:
+            continue
+        lo, hi = (words[i][1] + words[i][2]) / 2, (words[i + 1][1] + words[i + 1][2]) / 2 if i + 1 < len(words) else total
+        if i + 1 == len(words):
+            puts.append((total, secs, i))
+            continue
+        part = x[int(lo * sr):int(hi * sr)].astype(np.float32)
+        part = part[: len(part) // n * n].reshape(-1, n)
+        if not len(part):
+            continue
+        loud = np.convolve(np.sqrt((part ** 2).mean(axis=1)), np.ones(3) / 3, mode="same")
+        puts.append((lo + (int(loud.argmin()) + .5) * STEP, secs, i))
+    out, at = [], 0
+    for t, secs, _ in puts:
+        out += [x[at:int(t * sr)], np.zeros(int(secs * sr), dtype=np.int16)]
+        at = int(t * sr)
+    out.append(x[at:])
+    late = lambda k: sum(secs for _, secs, i in puts if i < k)  # noqa: E731
+    return np.concatenate(out).tobytes(), [(w, a + late(k), b + late(k)) for k, (w, a, b) in enumerate(words)]
+
+
 def extra_words(heard: list[tuple[str, float, float]], text: str) -> list[str]:
     """Words that were really spoken (they took time) but are not in the script."""
     script, got = [_norm(w) for w in text.split()], [_norm(h[0]) for h in heard]

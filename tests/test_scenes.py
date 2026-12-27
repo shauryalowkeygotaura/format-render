@@ -122,7 +122,7 @@ def test_scene_video_uses_no_footage_photos_or_cards(monkeypatch, tmp_path, libr
     monkeypatch.setattr(scenes, "catalogue", lambda: library)
     monkeypatch.setattr(compose.ds, "groq_chat", lambda *a: '{"shots": []}')
 
-    def narrate(text, d, slug):
+    def narrate(text, d, slug, **_):
         f = d / f"{slug}.wav"
         f.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=9.37:sample_rate=24000", str(f)], check=True)
@@ -136,7 +136,7 @@ def test_scene_video_uses_no_footage_photos_or_cards(monkeypatch, tmp_path, libr
     again = compose.compose(brief, {}, tmp_path / "work", verbose=False)      # resumes from finished beats
     assert abs(again.duration - res.duration) < 1e-6
     told = []
-    monkeypatch.setattr(voice, "narrate", lambda t, d, slug: told.append(slug) or narrate(t, d, slug))
+    monkeypatch.setattr(voice, "narrate", lambda t, d, slug, **_: told.append(slug) or narrate(t, d, slug))
     compose.compose(brief, {}, tmp_path / "work", verbose=False)
     assert told == []                            # nothing changed: nothing is made again
     brief.beats[0].narration = TEXT.replace("kitchen", "hallway")
