@@ -7,10 +7,11 @@
 name: render
 
 on:
-  # Tue + Fri 13:00 UTC = 8-9 AM ET / 18:30 IST: the video is ready before the US 12-4 PM ET
-  # long-form window. Twice a week matches the brief supply from format-engine.
+  # One long video a day (2026-12-27). The story is written at 02:00 IST by a cloud job (format-engine/STORY-JOB.md) and has to
+  # be a video by 13:45 IST. GitHub starts timers 3 to 7 hours late, so: 04:23 IST, and a second go two hours later.
   schedule:
-    - cron: "0 13 * * 2,5"
+    - cron: "53 22 * * *"
+    - cron: "53 0 * * *"
   workflow_dispatch:
     inputs:
       brief:
@@ -106,8 +107,14 @@ jobs:
         if: env.SKIP != 'true'
         env:
           IN_BRIEF: ${{ inputs.brief }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            SINCE=$(date -u -d '14 hours ago' +%FT%TZ)
+            DONE=$(gh api "repos/$GITHUB_REPOSITORY/commits?since=$SINCE&per_page=50" --jq '[.[]|select(.commit.message|startswith("render: "))]|length')
+            if [ "$DONE" -gt 0 ]; then echo "today's video is already made"; echo "SKIP=true" >> "$GITHUB_ENV"; echo "MADE=true" >> "$GITHUB_ENV"; exit 0; fi
+          fi
           [[ "$IN_DRAWN" =~ ^(scenes|drawn)$ ]] || { echo "::error::bad drawn"; exit 1; }
           [[ "$IN_STYLE" =~ ^(auto|papercut|sketch|anatomy|all)$ ]] || { echo "::error::bad drawn_style"; exit 1; }
           BRIEF="${IN_BRIEF:-$(python scripts/next_brief.py)}"
@@ -154,7 +161,11 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          if [ "${MADE:-}" = "true" ]; then echo "Today's video was already made." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
           if [ "${SKIP:-}" = "true" ]; then
+            if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -z "$(gh issue list --state open --search 'in:title "No long video today"' --json number --jq '.[].number')" ]; then
+              gh issue create --title "No long video today: no new story" --body "The cloud job that writes one story a night left nothing to render. Look at its last run: https://claude.ai/code/routines" --assignee "$GITHUB_REPOSITORY_OWNER" || true
+            fi
             echo "Skipped: no unrendered brief that passed the format-engine gate. Generate + commit briefs in format-engine (data/briefs/)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi

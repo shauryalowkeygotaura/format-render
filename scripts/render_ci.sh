@@ -20,6 +20,10 @@ if ! pass; then
   OUT="$PWD/assets/stories/$FOLDER"; TAKE="$PWD/$TAKE"
   draw() { (cd vtuber-render && python scripts/build_story.py "$STORY" "${LOOKS[@]}" --out "$OUT" --take "$TAKE" --workers 3); }
   draw || draw                     # finished clips are kept: the second go only draws what failed
+  # the thumbnail is its own drawing, not a shot of the video
+  if grep -q '^  thumb: {' "vtuber-render/scenes/stories/$STORY.js"; then
+    (cd vtuber-render && python scripts/build_story.py "$STORY" thumb "${LOOKS[@]}" --out "$OUT")
+  fi
   pass
 fi
 python scripts/check_long.py "$LOG" output/*/manifest.json
