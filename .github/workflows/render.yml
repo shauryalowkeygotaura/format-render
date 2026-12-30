@@ -148,7 +148,7 @@ jobs:
             output/**/*.json
             !output/**/work/**
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 30
 
       # Review queue: job summary + an issue assigned to the owner (GitHub notifies).
       # Nothing is published; the video waits in the artifact until it has been watched.
