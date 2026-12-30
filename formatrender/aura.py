@@ -187,8 +187,18 @@ def place(words: list[str], h_words: list[tuple[str, float, float]]) -> list[tup
             out.append((words[i1 + k], span_start + step * k,
                         span_start + step * (k + 1)))
 
-    out.sort(key=lambda t: t[1])
-    return out
+    # Already in script order. Heard times can overlap ("here, he" came back as he 252.32, here 252.44), and sorting by
+    # time swapped the words on screen: move the times, never the words.
+    fixed: list[tuple[str, float, float]] = []
+    for w, st, en in out:
+        if fixed and st < fixed[-1][2]:
+            pw, ps, pe = fixed[-1]
+            if st > ps:
+                fixed[-1] = (pw, ps, st)
+            else:
+                st = pe
+        fixed.append((w, st, max(st, en)))
+    return fixed
 
 
 # Speech rate. DEFAULT OFF (1.0), and the reason is worth recording.
