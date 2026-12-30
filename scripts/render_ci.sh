@@ -3,7 +3,7 @@
 set -euo pipefail
 BRIEF=$1
 LOG=$(mktemp)
-pass() { python -m formatrender render "$BRIEF" --drawn "${DRAWN:-scenes}" --drawn-style "${STYLE:-auto}" 2>&1 | tee "$LOG"; }
+pass() { python -m formatrender render "$BRIEF" --drawn "${DRAWN:-scenes}" --drawn-style "${STYLE:-auto}" 2>&1 | tee -a "$LOG"; }      # both passes: the voice is read in the first
 
 read -r STORY LOOK FOLDER < <(python - "$BRIEF" <<'E'
 import re, sys
@@ -16,6 +16,7 @@ E
 if ! pass; then
   TAKE=$(ls output/*/work/take.json 2>/dev/null | head -1 || true)
   if [ "$STORY" = "-" ] || [ -z "$TAKE" ]; then echo "::error::the render failed before any drawing was asked for"; exit 1; fi
+  python scripts/check_long.py --voice "$LOG"
   LOOKS=(); [ "$LOOK" = "-" ] || LOOKS=(--look "$LOOK")
   OUT="$PWD/assets/stories/$FOLDER"; TAKE="$PWD/$TAKE"
   draw() { (cd vtuber-render && python scripts/build_story.py "$STORY" "${LOOKS[@]}" --out "$OUT" --take "$TAKE" --workers 3); }

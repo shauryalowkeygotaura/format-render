@@ -1,6 +1,7 @@
 """Refuse a long video that is broken, so nobody has to catch it by watching. Exit 1 with the reasons.
 
     python scripts/check_long.py render.log output/<slug>/manifest.json
+    python scripts/check_long.py --voice render.log
 """
 from __future__ import annotations
 
@@ -20,8 +21,19 @@ def _length(video: Path, stream: str) -> float:
         return 0.0
 
 
+# Groq's daily voice limit ran out in the middle of a story (2026-12-30): the rest was read by the backup voice, without captions.
+WRONG_VOICE = ("this chunk -> edge", "is read by the edge-tts fallback voice", "falling back to plain aura", "falling back to edge-tts")
+
+
+def voice_problems(log: str) -> list[str]:
+    return ["part of it is read by the backup voice (the Groq voice limit ran out)"] if any(w in log for w in WRONG_VOICE) else []
+
+
 def problems(log: str, manifest: Path) -> list[str]:
-    out = []
+    out = voice_problems(log)
+    beats = json.loads(manifest.read_text(encoding="utf-8")).get("beats", [])
+    if bare := [str(b["index"]) for b in beats if b.get("narration", "").strip() and not b.get("word_timings")]:
+        out.append(f"no captions in part {', '.join(bare)}")
     if "using one track instead" in log:
         out.append("music tracks are missing: it would play one flat track")
     if "MUSIC CREDIT MISSING" in json.loads(manifest.read_text(encoding="utf-8")).get("description", ""):
@@ -49,6 +61,11 @@ def problems(log: str, manifest: Path) -> list[str]:
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--voice":           # after the first pass, before anything is drawn
+        early = voice_problems(Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace"))
+        for b in early:
+            print(f"::error::voice check: {b}. Nothing was drawn; a later run tries again")
+        sys.exit(bool(early))
     bad = problems(Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace"), Path(sys.argv[2]))
     for b in bad:
         print(f"::error::video check: {b}")
