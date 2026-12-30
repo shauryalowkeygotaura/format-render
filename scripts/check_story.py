@@ -85,6 +85,10 @@ def problems(d: dict, earlier: list[dict], scenes: list[str], links: list[str], 
         bad.append("no long dashes anywhere")
     if len(d.get("title", "")) > 75 or not d.get("title"):
         bad.append("title: 1 to 75 characters")
+    if "?" not in d.get("title", ""):
+        bad.append("title: ask a question that sounds impossible, and answer it in the video (STORY-JOB.md, `title`)")
+    if len([t for t in d.get("alt_titles") or [] if "?" in t and len(t) <= 75]) < 2 or len(d.get("alt_titles") or []) < 3:
+        bad.append("alt_titles: three more wild ones, at least two of them questions")
     if not 1 <= len(d.get("thumbnail_text", "").split()) <= 4:
         bad.append("thumbnail_text: 1 to 4 words")
     if any(d.get("story") == e.get("story") or d.get("title") == e.get("title") for e in earlier):

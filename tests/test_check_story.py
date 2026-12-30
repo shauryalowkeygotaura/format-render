@@ -11,7 +11,7 @@ spec.loader.exec_module(cs)
 
 MOODS = ["serious", "sad", "calm", "dramatic"]
 SHOTS = [{"scene": f"s{i}", "text": "word " * 19 + "end.", "mood": MOODS[i % 4], "pause": 1.5 if i == 30 else .3, "sounds": [["wind", 0, -14]]} for i in range(50)]
-GOOD = {"title": "He was alone", "story": "alone", "look": "comic", "shape": "countdown", "thumbnail_text": "41 DAYS", "outro": 4,
+GOOD = {"title": "Can he live?", "alt_titles": ["Would you?", "Could you?", "He was alone"], "story": "alone", "look": "comic", "shape": "countdown", "thumbnail_text": "41 DAYS", "outro": 4,
         "hook_shots": SHOTS[:4], "beats": [{"shots": SHOTS[4:30]}, {"shots": SHOTS[30:]}], "music": [[-1, "dread"], [1, "silence", 0], [1, "grief", 2]],
         "substance": [{"claim": "x", "source": f"https://{h}/a"} for h in ("a.org", "b.org") * 4], "description": "a.org b.org", "gate": {"passed": True}}
 NAMES = [s["scene"] for s in SHOTS]
@@ -28,7 +28,7 @@ def test_a_good_story_passes_and_gets_a_take():
 
 
 @pytest.mark.parametrize("change, says", [
-    ({"look": "nope"}, "look must be"), ({"shape": ""}, "shape"), ({"outro": 0}, "outro"), ({"title": "a \u2014 b"}, "long dashes"),
+    ({"look": "nope"}, "look must be"), ({"shape": ""}, "shape"), ({"outro": 0}, "outro"), ({"title": "a \u2014 b?"}, "long dashes"), ({"title": "He was alone"}, "sounds impossible"), ({"alt_titles": ["Would you?"]}, "three more"),
     ({"music": [[-1, "dread"]]}, "silent"), ({"music": [[-1, "dread"], [7, "silence"]]}, "does not exist"), ({"music": [[-1, "rock"], [1, "silence"]]}, "no such track"),
     ({"substance": GOOD["substance"][::2]}, "two websites"), ({"description": "a.org"}, "b.org"), ({"gate": {}}, "gate"), ({"beats": GOOD["beats"][:1]}, "spoken words")])
 def test_faults_are_named(change, says):
