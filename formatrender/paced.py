@@ -60,6 +60,27 @@ def _spoken_text(marked: str) -> str:
     return clean(_TAG_RE.sub(" ", marked))
 
 
+class VoiceSpent(RuntimeError):
+    """Every Groq key is out of voice quota."""
+
+
+def _whole_voice() -> None:
+    """paralang reads a chunk in the edge voice when Groq's quota is spent and tells nobody, so half a segment changed voice
+    and the take was kept as good. An error it does not catch makes the whole segment fall back, which voice.py records."""
+    from paralang import orpheus
+    synth = orpheus.synth
+    if getattr(synth, "whole_voice", False):
+        return
+
+    def speak(text: str, voice: str = "diana", *, live: bool = False) -> bytes:
+        try:
+            return synth(text, voice, live=live)
+        except orpheus.RateLimited as e:
+            raise VoiceSpent(str(e)) from e
+    speak.whole_voice = True
+    orpheus.synth = speak
+
+
 MARKUP_WAIT = 15.0    # seconds one key gets; three keys at most
 
 
@@ -109,6 +130,7 @@ def narrate(text: str, out_dir: Path, slug: str, acting: list[list] | None = Non
     try:
         script = express(marked)
         if ENGINE == "orpheus":
+            _whole_voice()
             pcm = orpheus_pcm(script, VOICE or "diana")
         else:
             pcm = aura_pcm(script, VOICE or aura.resolve_voice(None))
