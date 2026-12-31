@@ -23,6 +23,8 @@ Returns None on any failure so voice.narrate falls back like every provider.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -64,6 +66,33 @@ class VoiceSpent(RuntimeError):
     """Every Groq key is out of voice quota."""
 
 
+def _kept(kind: str, *what: str) -> Path | None:
+    """Where this answer from Groq is kept for the next run, or None. FR_KEEP_SPEECH=<folder> turns it on (render.yml does):
+    a run that hits the daily limit loses its machine, and the next one paid for the same lines again."""
+    folder = os.environ.get("FR_KEEP_SPEECH", "").strip()
+    return Path(folder) / f"{hashlib.sha256(json.dumps(what).encode()).hexdigest()}.{kind}" if folder else None
+
+
+def _keep(file: Path | None, data: bytes) -> None:
+    """All of it or nothing: a half-written file must not be read back as speech."""
+    if not file or not data:
+        return
+    part = file.with_name(f"{file.name}.{threading.get_ident()}.part")
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(data)
+        part.replace(file)
+    except OSError as e:
+        print(f"  ! speech not kept for the next run ({e})")
+
+
+def _read(file: Path | None) -> bytes:
+    try:
+        return file.read_bytes() if file else b""
+    except OSError:
+        return b""
+
+
 def _whole_voice() -> None:
     """paralang reads a chunk in the edge voice when Groq's quota is spent and tells nobody, so half a segment changed voice
     and the take was kept as good. An error it does not catch makes the whole segment fall back, which voice.py records."""
@@ -73,10 +102,15 @@ def _whole_voice() -> None:
         return
 
     def speak(text: str, voice: str = "diana", *, live: bool = False) -> bytes:
+        kept = _kept("pcm", orpheus.MODEL, voice, text)
+        if pcm := _read(kept):
+            return pcm
         try:
-            return synth(text, voice, live=live)
+            pcm = synth(text, voice, live=live)
         except orpheus.RateLimited as e:
             raise VoiceSpent(str(e)) from e
+        _keep(kept, pcm)
+        return pcm
     speak.whole_voice = True
     orpheus.synth = speak
 
@@ -88,6 +122,9 @@ def _marked(text: str, slug: str) -> str:
     """The text with pauses marked. paralang uses one key and sleeps as long as Groq says when its quota is spent, which
     hung a render for good (2026-12-26): so each key gets a time limit, the next one is tried, then the text goes unmarked."""
     from paralang.markup import annotate
+    kept = _kept("txt", "marks", text)          # other marks would be other words to the voice: nothing kept would fit
+    if was := _read(kept):
+        return was.decode("utf-8")
     keys = [k.strip() for k in [*os.environ.get("GROQ_API_KEYS", "").split(","), os.environ.get("GROQ_API_KEY", "")] if k.strip()]
     keys = list(dict.fromkeys(keys))
     first = zlib.crc32(slug.encode()) % len(keys) if keys else 0
@@ -103,6 +140,7 @@ def _marked(text: str, slug: str) -> str:
         t.start()
         t.join(MARKUP_WAIT)
         if got:
+            _keep(kept, got[0].encode("utf-8"))
             return got[0]
     print(f"  ! no pause marks for {slug}: Groq gave no answer in time; read as written")
     return text

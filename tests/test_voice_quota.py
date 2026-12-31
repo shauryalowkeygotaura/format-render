@@ -55,3 +55,30 @@ def test_a_segment_half_read_by_the_backup_voice_is_reported_and_not_kept(groq, 
     assert len(groq.asked) == 1                              # the quota ended inside this segment
     assert "beat0" in voice.FALLBACKS
     assert not (tmp_path / "beat0.take.json").exists()
+
+
+def test_the_next_run_pays_only_for_the_lines_it_does_not_have(groq, tmp_path, monkeypatch):
+    monkeypatch.setenv("FR_KEEP_SPEECH", str(tmp_path / "speech"))
+    groq.left = 1
+    voice.narrate(TEXT, tmp_path / "monday", "beat0", provider="paralang", warn=False, shots=LINES)
+    first = list(groq.asked)
+    assert len(first) == 1 and voice.FALLBACKS == ["beat0"]
+
+    voice.FALLBACKS.clear()                                  # a new machine: only the kept speech came along
+    groq.left, groq.asked = 99, []
+    voice.narrate(TEXT, tmp_path / "tuesday", "beat0", provider="paralang", warn=False, shots=LINES)
+    assert groq.asked and first[0] not in groq.asked
+    assert voice.FALLBACKS == [] and (tmp_path / "tuesday/beat0.take.json").exists()
+
+    groq.left, groq.asked = 0, []                            # everything is kept: no quota needed at all
+    voice.narrate(TEXT, tmp_path / "wednesday", "beat0", provider="paralang", warn=False, shots=LINES)
+    assert voice.FALLBACKS == []
+
+
+def test_kept_speech_belongs_to_its_words_and_voice(groq, tmp_path, monkeypatch):
+    monkeypatch.setenv("FR_KEEP_SPEECH", str(tmp_path))
+    paced._whole_voice()
+    for words, who in (("Hello.", "diana"), ("Hello.", "diana"), ("Hello there.", "diana"), ("Hello.", "troy")):
+        orpheus.synth(words, who)
+    assert groq.asked == ["Hello.", "Hello there.", "Hello."]
+    assert not list(tmp_path.glob("*.part"))
