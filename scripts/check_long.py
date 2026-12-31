@@ -26,7 +26,10 @@ WRONG_VOICE = ("this chunk -> edge", "is read by the edge-tts fallback voice", "
 
 
 def voice_problems(log: str) -> list[str]:
-    return ["part of it is read by the backup voice (the Groq voice limit ran out)"] if any(w in log for w in WRONG_VOICE) else []
+    out = ["part of it is read by the backup voice (the Groq voice limit ran out)"] if any(w in log for w in WRONG_VOICE) else []
+    if bare := sorted(set(re.findall(r"! (\w+) has no word times", log))):      # seen before anything is drawn, not an hour later
+        out.append(f"no captions in {', '.join(bare)} (Groq did not say when the words are spoken)")
+    return out
 
 
 def problems(log: str, manifest: Path) -> list[str]:

@@ -117,13 +117,26 @@ jobs:
           fi
           [[ "$IN_DRAWN" =~ ^(scenes|drawn)$ ]] || { echo "::error::bad drawn"; exit 1; }
           [[ "$IN_STYLE" =~ ^(auto|papercut|sketch|anatomy|all)$ ]] || { echo "::error::bad drawn_style"; exit 1; }
+          FAILED=$(gh issue list --state open --limit 200 --search 'in:title "Long video failed"' --json title --jq '.[].title') || echo "::warning::could not read which stories failed"
+          export FAILED
           BRIEF="${IN_BRIEF:-$(python scripts/next_brief.py)}"
           if [ -z "$BRIEF" ]; then
             echo "::notice::no unrendered brief that passed the gate"; echo "SKIP=true" >> "$GITHUB_ENV"; exit 0
           fi
           [[ "$BRIEF" =~ ^[a-z0-9][a-z0-9-]{0,119}$ ]] || { echo "::error::brief must be a-z 0-9 -"; exit 1; }
           echo "BRIEF=$BRIEF" >> "$GITHUB_ENV"
+          # A video that is already made and asked for again gets a fresh reading, not the kept one.
+          grep -qxF "$BRIEF" rendered.txt || echo "FR_KEEP_SPEECH=$GITHUB_WORKSPACE/speech" >> "$GITHUB_ENV"
           echo "rendering $BRIEF"
+
+      # Groq's daily voice limit can stop a story half read. What was read comes back here, so the next run only pays for the rest.
+      - name: Speech an earlier run already paid for
+        if: env.SKIP != 'true' && env.FR_KEEP_SPEECH != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: speech
+          key: speech-${{ env.BRIEF }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: speech-${{ env.BRIEF }}-
 
       - name: Render
         if: env.SKIP != 'true'
@@ -135,6 +148,14 @@ jobs:
           set -euo pipefail
           [ -n "$GROQ_API_KEY$GROQ_API_KEYS" ] || echo "::warning::GROQ_API_KEY missing: scenes are cast by keyword"
           DRAWN="$IN_DRAWN" STYLE="$IN_STYLE" bash scripts/render_ci.sh "$BRIEF"
+
+      - name: Keep the speech for the next run
+        if: (failure() || cancelled()) && env.FR_KEEP_SPEECH != '' && hashFiles('speech/**') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: speech
+          key: speech-${{ env.BRIEF }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - uses: actions/upload-artifact@v4
         id: artifact
@@ -197,7 +218,13 @@ jobs:
           set -euo pipefail
           grep -qxF "$BRIEF" rendered.txt && exit 0      # rendered again by hand
           echo "$BRIEF" >> rendered.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add rendered.txt
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "render: $BRIEF (run ${{ github.run_number }})"
-          git push -q
+          git commit -q -m "render: $BRIEF (run ${{ github.run_number }})"
+          # A push to master during the hour of drawing refuses ours, and an unrecorded video is made again tomorrow.
+          for try in 1 2 3; do
+            git push -q origin HEAD:master && exit 0
+            git pull -q --rebase --autostash origin master
+          done
+          echo "::error::$BRIEF is made but not recorded in rendered.txt: the next run would make it again"; exit 1

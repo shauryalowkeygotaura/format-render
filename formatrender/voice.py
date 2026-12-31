@@ -123,7 +123,10 @@ def narrate(text: str, out_dir: Path, slug: str, *, provider: str | None = None,
         pass
     n = _narrate(text, out_dir, slug, provider=provider, warn=warn, acting=acting)
     audio = Path(n.audio_path)
-    if slug not in FALLBACKS and audio.is_file():
+    bare = (provider or PROVIDER).lower() in ("paralang", "paced") and not n.word_timings and bool(text.strip())
+    if bare and slug not in FALLBACKS:      # keeping it would keep the segment without captions on every later run
+        print(f"  ! {slug} has no word times, so no captions: read it again")
+    if slug not in FALLBACKS and not bare and audio.is_file():
         kept.write_text(json.dumps({"key": key, "audio": str(audio.resolve()), "size": audio.stat().st_size,
                                     "seconds": n.duration_sec, "words": n.word_timings}), encoding="utf-8")
     return n

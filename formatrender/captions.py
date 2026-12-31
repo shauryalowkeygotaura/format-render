@@ -154,9 +154,11 @@ def build(word_timings, seg_start: float, seg_end: float, out: Path,
         "Effect, Text\n"
     )
 
-    windowed = [(word, s - seg_start, e - seg_start)
+    # By the middle of the word: heard times run a few hundredths past the end of a line, and asking for the whole word
+    # inside the window left the last word of a short out.
+    windowed = [(word, max(s, seg_start) - seg_start, min(e, seg_end) - seg_start)
                 for word, s, e in word_timings
-                if s >= seg_start and e <= seg_end]
+                if seg_start <= (s + e) / 2 < seg_end]
 
     lines = []
     for chunk in chunk_words(windowed):
