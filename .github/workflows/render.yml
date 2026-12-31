@@ -117,6 +117,8 @@ jobs:
           fi
           [[ "$IN_DRAWN" =~ ^(scenes|drawn)$ ]] || { echo "::error::bad drawn"; exit 1; }
           [[ "$IN_STYLE" =~ ^(auto|papercut|sketch|anatomy|all)$ ]] || { echo "::error::bad drawn_style"; exit 1; }
+          FAILED=$(gh issue list --state open --limit 200 --search 'in:title "Long video failed"' --json title --jq '.[].title') || echo "::warning::could not read which stories failed"
+          export FAILED
           BRIEF="${IN_BRIEF:-$(python scripts/next_brief.py)}"
           if [ -z "$BRIEF" ]; then
             echo "::notice::no unrendered brief that passed the gate"; echo "SKIP=true" >> "$GITHUB_ENV"; exit 0
