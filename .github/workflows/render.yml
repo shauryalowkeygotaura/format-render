@@ -216,7 +216,13 @@ jobs:
           set -euo pipefail
           grep -qxF "$BRIEF" rendered.txt && exit 0      # rendered again by hand
           echo "$BRIEF" >> rendered.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add rendered.txt
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "render: $BRIEF (run ${{ github.run_number }})"
-          git push -q
+          git commit -q -m "render: $BRIEF (run ${{ github.run_number }})"
+          # A push to master during the hour of drawing refuses ours, and an unrecorded video is made again tomorrow.
+          for try in 1 2 3; do
+            git push -q origin HEAD:master && exit 0
+            git pull -q --rebase --autostash origin master
+          done
+          echo "::error::$BRIEF is made but not recorded in rendered.txt: the next run would make it again"; exit 1
