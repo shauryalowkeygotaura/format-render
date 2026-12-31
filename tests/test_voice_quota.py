@@ -82,3 +82,20 @@ def test_kept_speech_belongs_to_its_words_and_voice(groq, tmp_path, monkeypatch)
         orpheus.synth(words, who)
     assert groq.asked == ["Hello.", "Hello there.", "Hello."]
     assert not list(tmp_path.glob("*.part"))
+
+
+def test_a_take_without_word_times_is_reported_before_drawing_and_not_kept(groq, tmp_path, monkeypatch, capsys):
+    """Groq's transcriber was down: the clips would be drawn for an hour and the video then refused for missing captions."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
+    import check_long
+
+    def down(*a, **k):
+        raise orpheus.RateLimited("cooling")
+    monkeypatch.setattr(orpheus, "align", down)
+    monkeypatch.setattr(voice.aura, "_word_timings", lambda *a: [])
+    n = voice.narrate(TEXT, tmp_path, "beat0", provider="paralang", shots=LINES)
+    assert n.word_timings == [] and voice.FALLBACKS == []
+    assert any("captions" in p for p in check_long.voice_problems(capsys.readouterr().out))
+    assert not (tmp_path / "beat0.take.json").exists()
